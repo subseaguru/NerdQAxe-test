@@ -2,6 +2,8 @@
 
 **Experimental reliability patch for NerdQAxe++ (4 × BM1370 ASIC), based on NerdOS v1.1.2.**
 
+**Hardware test:** First custom build has booted, mined, and successfully processed SoloPool notifications. Its display showed firmware version `1` due to missing build metadata; the corrected workflow embeds `v1.1.2` to match the existing WWW interface. See [hardware smoke test](benchmarks/2026-11-17-hardware-smoke-test.md).
+
 > **NOT READY FOR INSTALLATION UNTIL A SUCCESSFUL CI BUILD AND ON-DEVICE VALIDATION.**
 > This repository builds a test artifact; it is not a released or production-verified mining firmware.
 > Never flash the raw Python patch file.
@@ -27,7 +29,7 @@ See [CHANGELOG.md](CHANGELOG.md) for detailed motivation, affected files, valida
 
 ## Build / artifact instructions
 
-Open the [GitHub Actions](https://github.com/subseaguru/NerdQAxe-test/actions/workflows/build-nerdqaxe-plusplus.yml) workflow. A push to `main` with changed patch/workflow files triggers the build, or select **Run workflow**.
+Open the [GitHub Actions](https://github.com/subseaguru/NerdQAxe-test/actions/workflows/build-nerdqaxe-plusplus.yml) workflow. Use the latest successful build containing the version-string fix; do not use the first 2026-11-17 build which identified itself as firmware version `1`. A push to `main` with changed patch/workflow files triggers the build, or select **Run workflow**.
 
 If the workflow succeeds it produces a downloadable **NerdQAxePP-v112-unvalidated** artifact containing:
 
@@ -50,5 +52,6 @@ At v1.1.2: ~4.85 TH/s, ~93.5W, ~-65dBm Wi-Fi. A short log sample included rapid 
 - [x] Board-specific CI workflow added
 - [ ] CI compiles successfully
 - [ ] OTA image integrity reviewed
-- [ ] On-device stability, recovery and solo-pool tests passed
+- [x] Initial on-device startup, four-chip hashing and Stratum notification processing verified
+- [ ] Updated build version confirmed on device and long-term Wi-Fi recovery validated
 - [ ] Ready to recommend flashing
