@@ -27,9 +27,9 @@
 
 ### 3. Mining behavior
 
-- [ ] Detect all four BM1370 ASICs.
+- [x] Detect all four BM1370 ASICs (initial test).
 - [ ] Preserve frequency (595 MHz) and configured core voltage (1185 mV).
-- [ ] Receive mining.notify for pool's job; measure external trigger to ASIC-send latency.
+- [x] Receive mining.notify for pool's job; measured 5.854 ms and 11.179 ms in two initial events.
 - [ ] Verify pool-side accepted work, rejections, and actual temperature/power.
 - [ ] Compare 1h and 24h moving average hashrate with upstream v1.1.2 baseline.
 - [ ] Confirm no increase in invalid nonce results, stale work, or connection resets.
@@ -46,6 +46,10 @@
 ## Source risk / expected gains
 
 These are preventive correctness fixes in the Wi-Fi event callback and mining job-notification condition variable. The small user-provided log excerpt demonstrated near-normal hashrate and no Wi-Fi disconnect; it did **not** establish actual 1.2-second job delay. Any improvement claims must be based on a controlled comparison.
+
+## Initial hardware smoke test
+
+See [2026-11-17 hardware smoke test](benchmarks/2026-11-17-hardware-smoke-test.md). The original custom OTA image booted, reported four active BM1370 chips, and received valid SoloPool work. A build metadata omission produced an incorrect `Firmware: 1` label; a follow-up build corrects this to `v1.1.2` to match the existing web interface. This does not justify claiming 24-hour or AP-outage stability.
 
 ## How to inspect the build output
 
