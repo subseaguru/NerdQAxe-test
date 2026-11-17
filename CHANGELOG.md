@@ -2,6 +2,25 @@
 
 Independent experimental firmware work for **NerdQAxe++ (4 × BM1370)**. Not an official NerdOS release.
 
+## 0.1.1 — 2026-11-17 — Release-version metadata correction
+
+**FIX-003 — Match OTA application version to the installed web UI**
+
+**Affected file:** `.github/workflows/build-nerdqaxe-plusplus.yml`  
+**Observed on device:** After the first successful test installation, the NerdOS Settings page displayed `Firmware: 1` and `Web-UI: v1.1.2` with a red "Version mismatch!" warning. The firmware itself was operating, with all BM1370 ASICs detected and pool communications working.  
+**Root cause:** Our independent GitHub build did not create upstream's root `version.txt` before invoking ESP-IDF. This caused the default firmware app-description version `1`. The web UI's version remains `v1.1.2` because normal OTA replaces only the application partition.  
+**Correction:** Write `v1.1.2` to `upstream/version.txt` before the ESP-IDF build. This matches the existing web UI without requiring a risky separate WWW flash.  
+**Why:** Correct identification of the installed app and removal of a false mismatch warning. No network, mining, clock, voltage or thermal logic changes.  
+**Caveat:** The version display will match the upstream firmware, so custom-build identification depends on the extra `External trigger to ASIC job send` diagnostic log and repository artifact provenance.  
+**Acceptance:** A successful build, test OTA flash, restart, and Settings page displaying `Firmware: v1.1.2` / `Web-UI: v1.1.2`.
+
+**Early hardware test of 0.1.0 (user-provided log at 14:01 CST):**
+- Four BM1370 chips hashing at approximately 4.80–4.89 TH/s, power about 95 W, ASIC temperature ~50°C
+- Mining job notification-to-ASIC-send measured 5.854 ms and 11.179 ms, for two separate notifications
+- Pool ping 72.86 ms average across seven packets; 0% packet loss in this small sample
+- No Wi-Fi disconnection or failed Stratum operation visible in the 24-second sample
+- No claim of longer-term improvement can yet be made; reconnection under an AP outage remains untested
+
 ## 0.1.0 — 2026-11-17 — Initial patch, not yet hardware-validated
 
 **Base:** shufps/ESP-Miner-NerdQAxePlus **v1.1.2**, commit `3f738849c55029351d863a1f4b8fd407001e9ace`  
