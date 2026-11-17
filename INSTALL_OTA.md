@@ -11,13 +11,19 @@
 
 ## Download the exact OTA file (NOT factory image)
 
-1. Open [successful Actions build #44155300869](https://github.com/subseaguru/NerdQAxe-test/actions/runs/44155300869).
+**Version-label correction:** The first custom image built on 2026-11-17 inadvertently reported `Firmware: 1` while the installed WWW interface reported `Web-UI: v1.1.2`. That image already demonstrated operational hashing and Stratum communication; the warning was due to omitted firmware build metadata. Use the **newer corrected build** from the [Actions workflow history](https://github.com/subseaguru/NerdQAxe-test/actions/workflows/build-nerdqaxe-plusplus.yml), not the initial run #44155300869, if you need to eliminate that warning.
+
+
+
+1. Open the [GitHub Actions workflow](https://github.com/subseaguru/NerdQAxe-test/actions/workflows/build-nerdqaxe-plusplus.yml) and select the **latest successful** build that includes the version-label correction.
 2. Under **Artifacts**, download `NerdQAxePP-v112-unvalidated` and extract the ZIP.
 3. Locate `subseaguru-NerdQAxePP-fix-v1.1.2-OTA.bin`.
 4. **Rename only that file** to exactly `esp-miner-NerdQAxe++.bin` so the existing NerdOS manual upload UI will accept it. This does not modify the contents.
 5. Do NOT upload `subseaguru-NerdQAxePP-fix-v1.1.2-FACTORY.bin` to the OTA endpoint.
 
 ## Reveal the existing manual updater
+
+**The corrected build writes `v1.1.2` to the embedded firmware metadata before compiling**. The device UI will then show matching firmware and web interface versions after installation; this does not change any runtime mining logic.
 
 The existing Settings screen's **Install from GitHub** button fetches upstream releases; it cannot select this repository's artifact.
 
