@@ -41,6 +41,16 @@ jobs:
           git diff --stat
           git diff > ../fix-applied.patch
 
+      - name: Set embedded firmware version to match existing NerdOS web UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          # ESP-IDF defaults to app version "1" if no version.txt is available.
+          # OTA updates replace only the application; the installed WWW image
+          # remains upstream v1.1.2. Keep versions equal to avoid a false alarm.
+          printf 'v1.1.2\n' > upstream/version.txt
+          test "$(cat upstream/version.txt)" = "v1.1.2"
+
       - name: Compile NerdQAxe++ application with upstream builder
         shell: bash
         run: |
