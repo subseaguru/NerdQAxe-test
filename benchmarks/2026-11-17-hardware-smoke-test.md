@@ -15,10 +15,14 @@
 | ASIC temperature | ~50.0–50.2°C | Normal during short capture, not a thermal soak test |
 | Stratum receive | PASS (initial check) | `mining.notify` jobs `dd48` and `dd49` |
 | Notification to sendWork() return | 5,854 µs; 11,179 µs | These are **two samples**, measured inside firmware, not full pool-to-silicon latency |
-| Network ping | 72.86 ms average | 7 of 7 received, 0% packet loss in short sample |
+| Reported network ping | 72.86 ms average | 7 of 7 received, 0% packet loss in short sample; target identification requires verification (see caveat below) |
 | ASIC error / disconnection | NONE OBSERVED | Only ~24 seconds of logs; insufficient for multi-hour stability |
 | Wi-Fi disconnect recovery | NOT TESTED | A deliberate access-point interruption remains necessary |
 | Firmware version label | FAIL (cosmetic) | Device displayed `Firmware: 1`; existing web UI displayed `v1.1.2` |
+
+## Network diagnostic caveat
+
+The ping task logged the destination as `locahost.host (127.0.0.1)`, yet reported 65–80 ms RTT with TTL 42. Those readings are inconsistent with normal localhost loopback behavior. Source inspection confirms the ping task targets the pool's resolved IP; the discrepancy may reflect the configured pool host, a proxy, stale resolved state or other network configuration. Consequently, the 72.86 ms figure is a **reported ICMP measurement**, not yet verified end-to-end latency to SoloPool. This does not disprove actual Stratum operation; the receive logs show successful `mining.notify` processing. Diagnose the hostname/resolved-IP mapping separately before using ICMP readings to assess Wi-Fi quality.
 
 ## Corrective action
 
