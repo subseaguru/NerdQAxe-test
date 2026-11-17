@@ -1,0 +1,85 @@
+name: Build NerdQAxe++ Wi-Fi and job reliability test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/subseaguru_patch_v112.py"
+      - ".github/workflows/build-nerdqaxe-plusplus.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-nerdqaxe-plusplus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout our changes
+        uses: actions/checkout@v4
+        with:
+          path: fix
+
+      - name: Checkout upstream NerdOS v1.1.2 with submodules
+        uses: actions/checkout@v4
+        with:
+          repository: shufps/ESP-Miner-NerdQAxePlus
+          ref: 3f738849c55029351d863a1f4b8fd407001e9ace
+          submodules: recursive
+          path: upstream
+          persist-credentials: false
+
+      - name: Verify upstream revision and apply patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = "3f738849c55029351d863a1f4b8fd407001e9ace"
+          cd upstream
+          python3 ../fix/tools/subseaguru_patch_v112.py
+          git diff --check
+          git diff --stat
+          git diff > ../fix-applied.patch
+
+      - name: Compile NerdQAxe++ application with upstream builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd upstream
+          docker run --rm --user root \
+            -e BOARD=NERDQAXEPLUS2 \
+            -v "$PWD:/home/builder/project" \
+            shufps/esp-idf-builder:5.3.6 idf.py set-target esp32s3
+          docker run --rm --user root \
+            -e BOARD=NERDQAXEPLUS2 \
+            -v "$PWD:/home/builder/project" \
+            shufps/esp-idf-builder:5.3.6 idf.py build
+
+      - name: Package OTA and factory images
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          test -s upstream/build/esp-miner.bin
+          cp upstream/build/esp-miner.bin out/subseaguru-NerdQAxePP-fix-v1.1.2-OTA.bin
+          # Factory images include bootloader, partitions, app, UI, and OTA metadata.
+          docker run --rm --user root \
+            -v "$PWD/upstream:/home/builder/project" \
+            shufps/esp-idf-builder:5.3.6 \
+            esptool.py --chip esp32s3 merge_bin --flash_mode dio --flash_size 16MB --flash_freq 80m \
+              0x0 build/bootloader/bootloader.bin \
+              0x8000 build/partition_table/partition-table.bin \
+              0x10000 build/esp-miner.bin \
+              0x410000 build/www.bin \
+              0xf10000 build/ota_data_initial.bin \
+              -o /home/builder/project/subseaguru-factory.bin
+          cp upstream/subseaguru-factory.bin out/subseaguru-NerdQAxePP-fix-v1.1.2-FACTORY.bin
+          cp fix-applied.patch out/fix-applied.patch
+          (cd out && sha256sum *.bin > SHA256SUMS.txt)
+
+      - name: Upload artifacts for review (NOT a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NerdQAxePP-v112-unvalidated
+          path: out/
+          retention-days: 30
