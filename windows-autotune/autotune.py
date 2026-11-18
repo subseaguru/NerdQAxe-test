@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""NerdQAxe++ cautious local autotune controller. Python 3.10+, stdlib only."""
+import argparse
+import csv
+import datetime as dt
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import statistics
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+from pool_monitor import Monitor
+
+DATA = Path(__file__).resolve().parent / 'data'
+DATA.mkdir(exist_ok=True)
+STATE_FILE = DATA / 'session.json'
+RESULT_FILE = DATA / 'results.csv'
+EVENT_FILE = DATA / 'events.jsonl'
+DEFAULT_MINER = '192.168.1.171'
+LOCK = threading.RLock()
+STATE = dict(status='idle', miner=DEFAULT_MINER, baseline=None, latest=None,
+             candidates=[], results=[], selected=None, messages=[], started_at=None,
+             last_error=None, applied=None, plan=None, otp_required=False)
+STOP = threading.Event()
+THREAD = None
+TOKEN = secrets.token_urlsafe(24)
+POOL_MONITOR = None
+
+
+def stamp():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+
+
+def event(level, message, **fields):
+    item = dict(at=stamp(), level=level, message=message, **fields)
+    with LOCK:
+        STATE['messages'] = (STATE.get('messages') or [])[-149:] + [item]
+        with EVENT_FILE.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(item, separators=(',', ':')) + '\n')
+        persist()
+
+
+def persist():
+    temp = STATE_FILE.with_suffix('.tmp')
+    temp.write_text(json.dumps(STATE, indent=2), encoding='utf-8')
+    temp.replace(STATE_FILE)
+
+
+def as_host(raw):
+    u = urlsplit(raw if '://' in raw else 'http://' + raw)
+    if u.scheme != 'http' or not u.hostname or u.username or u.password or u.path not in ('', '/'):
+        raise ValueError('Use a plain local HTTP hostname/IP, e.g. 192.168.1.171')
+    if u.port and not 1 <= u.port <= 65535:
+        raise ValueError('Invalid port')
+    return u.hostname, u.port or 80
+
+
+def api(method, path, payload=None, otp=None, timeout=8):
+    host, port = as_host(STATE['miner'])
+    c = http.client.HTTPConnection(host, port, timeout=timeout)
+    headers = {'Accept': 'application/json', 'Connection': 'close'}
+    data = None
+    if payload is not None:
+        headers['Content-Type'] = 'application/json'
+        data = json.dumps(payload).encode('utf-8')
+    if otp:
+        headers['X-TOTP'] = otp
+    try:
+        c.request(method, path, body=data, headers=headers)
+        res = c.getresponse()
+        raw = res.read()
+        if not 200 <= res.status < 300:
+            msg = raw[:300].decode('utf-8', errors='replace')
+            if res.status == 401:
+                raise RuntimeError('Miner denied request (401): local-network/OTP authorization required')
+            raise RuntimeError(f'Miner HTTP {res.status}: {msg}')
+        if not raw:
+            return {}
+        return json.loads(raw.decode('utf-8'))
+    finally:
+        c.close()
+
+
+def setting_snapshot():
+    d = api('GET', '/api/v2/settings')
+    if not isinstance(d, dict):
+        raise ValueError('Invalid settings response')
+    freq = d.get('frequency')
+    volt = d.get('coreVoltage')
+    if not isinstance(freq, (float, int)) or not isinstance(volt, (float, int)):
+        raise ValueError('Frequency/coreVoltage missing from /api/v2/settings')
+    return d
+
+
+def metric(d):
+    for block in ('system', 'performance', 'power', 'thermal'):
+        if not isinstance(d.get(block), dict):
+            raise ValueError(f'Dashboard missing required {block} telemetry')
+    sys = d['system']; perf = d['performance']; power = d['power']; t = d['thermal']
+    x = dict(at=stamp(), uptime=float(sys.get('uptime', -1)),
+             shutdown=bool(sys.get('shutdown', True)),
+             boardError=int(sys.get('boardError', -1)),
+             gh=float(perf.get('hashRate10m') or 0),
+             gh1m=float(perf.get('hashRate1m') or 0),
+             watts=float(power.get('watts') or 0),
+             asic_temp=float(t.get('asicTemp') or 0),
+             vr_temp=float(t.get('vrTemp') or 0),
+             accepted=int(perf.get('sharesAccepted') or 0),
+             rejected=int(perf.get('sharesRejected') or 0),
+             asics=int(perf.get('asicCount') or 0),
+             frequency=int(perf.get('frequency') or 0),
+             errors=sum(float(c.get('errorHashRate') or 0) for c in perf.get('chips', []) if isinstance(c, dict)))
+    for key in ('uptime', 'gh', 'watts', 'asic_temp', 'vr_temp', 'errors'):
+        if not math.isfinite(x[key]):
+            raise ValueError('Non-finite telemetry')
+    return x
+
+
+def read_metric():
+    x = metric(api('GET', '/api/v2/dashboard'))
+    with LOCK:
+        STATE['latest'] = x
+        persist()
+    return x
+
+
+def safety(x, limits, previous=None):
+    if x['shutdown'] or x['boardError'] or x['asics'] != limits['asics']:
+        raise RuntimeError(f'ASIC shutdown, board error or missing chips: {x}')
+    if x['watts'] <= 1 or x['watts'] > limits['max_watts']:
+        raise RuntimeError(f'Power out of allowed range: {x["watts"]:.2f} W')
+    if x['asic_temp'] <= 1 or x['asic_temp'] > limits['max_asic_temp']:
+        raise RuntimeError(f'ASIC temperature out of allowed range: {x["asic_temp"]:.2f} C')
+    if x['vr_temp'] > limits['max_vr_temp']:
+        raise RuntimeError(f'VR temperature out of allowed range: {x["vr_temp"]:.2f} C')
+    if previous and x['uptime'] < previous['uptime']:
+        raise RuntimeError('Miner rebooted during test')
+    if previous and x['rejected'] > previous['rejected']:
+        raise RuntimeError('Rejected share detected during test')
+    if previous and x['accepted'] < previous['accepted']:
+        raise RuntimeError('Share counters reset during test')
+    if x['gh1m'] < 0 or x['gh'] <= 0:
+        raise RuntimeError('ASIC hashrate missing or invalid during test')
+    if x['errors'] > limits['max_error_gh']:
+        raise RuntimeError(f'ASIC error-rate exceeds cap: {x["errors"]:.1f} GH/s')
+
+
+def patch(freq, volt, otp=None):
+    api('PATCH', '/api/v2/settings', {'frequency': int(freq), 'coreVoltage': int(volt)}, otp=otp)
+    time.sleep(2)
+    s = setting_snapshot()
+    if int(s['frequency']) != int(freq) or int(s['coreVoltage']) != int(volt):
+        raise RuntimeError(f'Miner did not confirm settings: requested {freq}/{volt}, got {s["frequency"]}/{s["coreVoltage"]}')
+    with LOCK:
+        STATE['applied'] = dict(frequency=int(freq), coreVoltage=int(volt))
+        persist()
+    event('info', f'Confirmed setting: {freq} MHz, {volt} mV')
+
+
+def guard_rest(seconds, limits, period=10, collect=True):
+    samples = []
+    previous = None
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if STOP.is_set():
+            raise RuntimeError('User stopped tuning')
+        x = read_metric()
+        safety(x, limits, previous)
+        previous = x
+        if collect:
+            samples.append(x)
+        time.sleep(min(period, max(0.1, deadline - time.monotonic())))
+    return samples
+
+
+def plan_candidates(settings, max_drop_mhz=100, max_drop_mv=25, max_candidates=12):
+    """Never go higher than current frequency or voltage. Conservative options."""
+    f0, v0 = int(settings['frequency']), int(settings['coreVoltage'])
+    freqs = sorted({int(x) for x in settings.get('frequencyOptions', []) if isinstance(x, (float, int))})
+    volts = sorted({int(x) for x in settings.get('voltageOptions', []) if isinstance(x, (float, int))})
+    if not freqs or not volts:
+        raise RuntimeError('Miner did not supply supported frequency/voltage options; no automatic tuning')
+    # Avoid any frequency beyond the currently validated operating point.
+    freqs = [x for x in freqs if f0 - max_drop_mhz <= x <= f0]
+    volts = [x for x in volts if v0 - max_drop_mv <= x <= v0]
+    if not freqs or not volts:
+        raise RuntimeError('No safe manufacturer-listed alternatives; no automatic tuning')
+    # Device current value may not be in manufacturer dropdown, but it is our tested baseline.
+    combos = [(f0, v0)]
+    for freq in sorted(freqs, reverse=True):
+        if freq != f0:
+            combos.append((freq, v0))
+    for volt in sorted(volts, reverse=True):
+        if volt != v0:
+            combos.append((f0, volt))
+    # After an axis sweep, do only the nearest low-voltage/low-frequency pairs.
+    for freq in sorted(freqs, reverse=True):
+        for volt in sorted(volts, reverse=True):
+            if freq < f0 and volt < v0:
+                combos.append((freq, volt))
+    return [dict(frequency=f, coreVoltage=v) for f, v in list(dict.fromkeys(combos))[:max_candidates]]
+
+
+def score(samples, base, mode, limits):
+    if len(samples) < 3:
+        raise RuntimeError('Not enough telemetry samples to grade')
+    gh = statistics.median(x['gh'] for x in samples)
+    watts = statistics.median(x['watts'] for x in samples)
+    err = statistics.median(x['errors'] for x in samples)
+    # hashRate10m is smoothed; the caller must allow enough dwell time.
+    if gh < base['gh'] * 0.70:
+        raise RuntimeError('Hashrate declined more than 30% from baseline')
+    if any(x['rejected'] > samples[0]['rejected'] for x in samples):
+        raise RuntimeError('Rejected shares increased')
+    if max(x['asic_temp'] for x in samples) > limits['max_asic_temp']:
+        raise RuntimeError('ASIC temperature limit exceeded')
+    score_value = (gh / watts) if mode == 'efficiency' else gh
+    return dict(gh=round(gh, 4), watts=round(watts, 3), gh_per_w=round(gh/watts, 4),
+                max_asic_temp=round(max(x['asic_temp'] for x in samples), 2),
+                max_vr_temp=round(max(x['vr_temp'] for x in samples), 2),
+                error_gh=round(err, 3), score=round(score_value, 5),
+                samples=len(samples))
+
+
+def append_csv(row):
+    fields = ['timestamp', 'frequency', 'coreVoltage', 'ok', 'score', 'gh', 'watts', 'gh_per_w', 'max_asic_temp', 'max_vr_temp', 'error_gh', 'samples', 'reason']
+    with RESULT_FILE.open('a', newline='', encoding='utf-8') as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
+        if f.tell() == 0:
+            w.writeheader()
+        w.writerow(row)
+
+
+def run_tune(params):
+    otp = params.get('totp') or None
+    with LOCK:
+        STATE.update(status='preflight', results=[], selected=None, started_at=stamp(), last_error=None)
+        persist()
+    baseline = None
+    best = None
+    try:
+        baseline = setting_snapshot()
+        b0 = read_metric()
+        limits = dict(asics=b0['asics'], max_watts=float(params.get('max_watts', 105)),
+                      max_asic_temp=float(params.get('max_asic_temp', 60)),
+                      max_vr_temp=float(params.get('max_vr_temp', 75)),
+                      max_error_gh=float(params.get('max_error_gh', 150)))
+        if baseline.get('otp'):
+            raise RuntimeError('OTP is enabled on the miner: unattended settings updates are unsupported')
+        if b0['asics'] != 4:
+            raise RuntimeError(f'Expected exactly four BM1370 chips; reported {b0["asics"]}')
+        safety(b0, limits)
+        candidates = plan_candidates(baseline)
+        with LOCK:
+            STATE.update(baseline={'frequency':int(baseline['frequency']), 'coreVoltage':int(baseline['coreVoltage'])},
+                         candidates=candidates, plan=dict(limits=limits,mode=params['mode'],
+                         dwell_seconds=int(params['dwell_seconds']),warmup_seconds=int(params['warmup_seconds'])))
+            persist()
+        event('info', f'Saved original settings: {baseline["frequency"]} MHz / {baseline["coreVoltage"]} mV; {len(candidates)} candidates')
+        # Warmup and dwell defaults are 12+20 minutes; 10m average needs time to settle.
+        for idx,c in enumerate(candidates):
+            if STOP.is_set():
+                raise RuntimeError('User stopped tuning')
+            event('info', f'Testing {idx+1}/{len(candidates)}: {c["frequency"]} MHz / {c["coreVoltage"]} mV')
+            with LOCK:
+                STATE['status'] = f'testing {idx+1}/{len(candidates)}'
+                persist()
+            row = dict(timestamp=stamp(), **c, ok=False)
+            try:
+                patch(c['frequency'], c['coreVoltage'], otp)
+                guard_rest(int(params['warmup_seconds']), limits, collect=False)
+                ss=guard_rest(int(params['dwell_seconds']), limits)
+                evaluation=score(ss, b0, params['mode'], limits)
+                row.update(evaluation,ok=True)
+                # Avoid selecting tiny apparent gains: baseline is the tie-breaker.
+                if best is None or evaluation['score'] > best['score']*1.01:
+                    best=dict(**c, **evaluation)
+                event('info', f'Pass: {evaluation["gh"]:.1f} GH/s, {evaluation["watts"]:.1f} W, {evaluation["gh_per_w"]:.2f} GH/W')
+            except Exception as exc:
+                row['reason']=str(exc)
+                event('warning', f'Candidate failed: {str(exc)}')
+                # Revert before testing other candidates; an unreachable miner is fatal.
+                patch(baseline['frequency'],baseline['coreVoltage'],otp)
+                # Conservative: fail entire test on hard telemetry limits, user abort, or API failure.
+                if any(term in str(exc) for term in ('Power out', 'temperature out', 'Board', 'ASIC shutdown','Miner rebooted','Rejected', 'User stopped', 'Miner HTTP', 'timed out', 'refused', 'settings', 'board error', 'missing chips','counters reset','hashrate missing','ASIC error-rate')):
+                    raise
+            finally:
+                with LOCK:
+                    STATE['results'].append(row)
+                    persist()
+                append_csv(row)
+        if best is None:
+            raise RuntimeError('No candidate passed validation')
+        patch(best['frequency'],best['coreVoltage'],otp)
+        # Ensure the selected profile is stable after final application.
+        last_check=read_metric()
+        safety(last_check, limits)
+        with LOCK:
+            STATE.update(status='locked',selected=best)
+            persist()
+        event('success', f'Best validated setting locked: {best["frequency"]} MHz / {best["coreVoltage"]} mV')
+    except Exception as exc:
+        event('error', f'Autotune stopped: {exc}')
+        with LOCK:
+            STATE['last_error'] = str(exc)
+            STATE['status'] = 'rollback'
+            persist()
+        if baseline:
+            try:
+                patch(baseline['frequency'],baseline['coreVoltage'],otp)
+                event('warning','Original settings restored')
+            except Exception as recover:
+                event('error', f'AUTOMATIC ROLLBACK FAILED: {recover}; restore original in NerdOS Settings immediately')
+        with LOCK:
+            STATE['status'] = 'stopped'
+            persist()
+    finally:
+        STOP.clear()
+
+
+PAGE = r'''<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>NerdQAxe++ AutoTune</title><style>
+:root{font-family:system-ui,Segoe UI,sans-serif;color:#e3e8f5;background:#0d1322}*{box-sizing:border-box}body{margin:0 auto;max-width:1120px;padding:24px}
+h1{font-size:26px;margin:0 0 8px}.muted{color:#9daac3}.line{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.panel{background:#172238;border:1px solid #2a3b57;border-radius:12px;padding:18px;margin-top:14px}
+small{font-size:12px}.value{font-size:28px;font-weight:700}label{display:block;margin:10px 0 5px;color:#b7c4df;font-size:14px}
+input,select,textarea{background:#0c1527;color:#e3e8f5;border:1px solid #3b5073;border-radius:7px;padding:10px;width:100%;max-width:320px}
+button{border:0;background:#3486e8;color:white;padding:11px 16px;border-radius:8px;cursor:pointer;font-weight:650}button.secondary{background:#35445e}button.danger{background:#a34243}
+button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{padding:10px 8px;text-align:left;border-bottom:1px solid #33445a;font-size:13px}pre{max-height:280px;overflow:auto;white-space:pre-wrap;color:#bac6dc} .warning{color:#ffd38a}
+</style></head><body><h1>NERDQAXE++ <span style="color:#69aefc">AUTOTUNE</span></h1><p class="muted">Local controller · No cloud connection · Changes are applied through official NerdOS v1.1.2 APIs</p>
+<div class="panel"><div class="line"><label>Miner IP <input id="miner" value="192.168.1.171"></label><button onclick="connectMiner()">Connect & Inspect</button><span id="status">Idle</span></div><p class="muted" id="baseline"></p></div>
+<div class="grid"><div class="panel"><div class="muted">10m hashrate</div><div class="value" id="hash">—</div></div><div class="panel"><div class="muted">Power</div><div class="value" id="power">—</div></div><div class="panel"><div class="muted">ASIC temperature</div><div class="value" id="temp">—</div></div><div class="panel"><div class="muted">Share acceptance</div><div class="value" id="shares">—</div></div></div>
+<div class="panel"><h2>Automatic conservative sweep</h2><p class="warning">Safety policy: only test frequency and voltage at or BELOW their current levels. This optimizes efficiency at reduced settings; it is not an overclocking tool. Do not run unattended during initial hardware validation. Firmware-side autonomous rollback is NOT installed.</p>
+<div class="grid"><div><label>Goal</label><select id="mode"><option value="efficiency">Best efficiency (GH/W)</option><option value="hashrate">Highest hashrate within current cap</option></select></div><div><label>Warm-up per candidate (minutes)</label><input type="number" id="warmup" min="10" max="60" value="12"></div><div><label>Measure per candidate (minutes)</label><input type="number" id="dwell" min="15" max="120" value="20"></div><div><label>Maximum power (W)</label><input type="number" id="watts" min="50" max="150" value="105"></div><div><label>ASIC cutoff (°C)</label><input type="number" id="asictemp" min="45" max="70" value="60"></div><div><label>Voltage-regulator cutoff (°C)</label><input type="number" id="vrtemp" min="45" max="85" value="75"></div></div>
+<p><label><input id="confirm" type="checkbox" style="width:auto"> I understand tuning changes miner settings and that this Windows computer must stay on.</label></p>
+<div class="line"><button onclick="start()">Start controlled sweep</button><button class="danger" onclick="stop()">STOP / Restore original</button><button class="secondary" onclick="refresh()">Refresh</button></div><p class="muted">Results and log events are saved in this program's <code>data/</code> folder. No account or pool credentials are stored.</p></div>
+<div class="panel"><h2>Pool health monitor (advisory only)</h2><p class="muted">Scheduled DNS / TCP / optional TLS checks from THIS Windows PC. No Stratum login, share acceptance, payout or miner-side RTT proof. Monitoring cannot change miner pool settings.</p>
+<div class="line"><label>Check interval (hours) <input type="number" id="poolHours" min="1" max="168" value="4"></label><button class="secondary" onclick="poolCheck()">Check pools now</button><button class="secondary" onclick="savePools()">Save pool list</button></div>
+<label>Pool profiles (JSON array; coin DGB, algorithm SHA256d)</label><textarea id="poolList" rows="8" spellcheck="false"></textarea>
+<p id="poolStatus" class="muted"></p><table><thead><tr><th>Pool</th><th>Endpoint</th><th>DNS</th><th>TCP/TLS</th><th>Median connect</th><th>Last checked</th></tr></thead><tbody id="poolRows"></tbody></table>
+<p class="warning">Fastest reachable endpoint is not necessarily the most profitable or safest pool. Automatic pool switching is intentionally NOT enabled in this version.</p></div>
+<div class="panel"><h2>Results</h2><table><thead><tr><th>Frequency</th><th>Voltage</th><th>10m hashrate</th><th>Power</th><th>GH/W</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Activity log</h2><pre id="log"></pre></div>
+<script>
+async function request(path,body){let o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Controller-Token':window.autotuneToken},body:JSON.stringify(body)};let r=await fetch(path,o);let x=await r.json();if(!r.ok)throw Error(x.error||r.statusText);return x}
+async function connectMiner(){try{let x=await request('/action/connect',{miner:document.getElementById('miner').value});alert(`Connected: ${x.frequency} MHz, ${x.coreVoltage} mV`);refresh()}catch(e){alert(e.message)}}
+async function start(){if(!document.getElementById('confirm').checked){alert('Confirm the risk acknowledgement first.');return}let p={mode:document.getElementById('mode').value,warmup_seconds:60*Number(document.getElementById('warmup').value),dwell_seconds:60*Number(document.getElementById('dwell').value),max_watts:Number(document.getElementById('watts').value),max_asic_temp:Number(document.getElementById('asictemp').value),max_vr_temp:Number(document.getElementById('vrtemp').value),confirmed:true};try{await request('/action/start',p);refresh()}catch(e){alert(e.message)}}
+async function stop(){try{await request('/action/stop',{});refresh()}catch(e){alert(e.message)}}
+async function poolCheck(){try{await request('/action/pool-scan',{});refresh()}catch(e){alert(e.message)}}
+async function savePools(){try{const pools=JSON.parse(document.getElementById('poolList').value);await request('/action/pool-config',{interval_hours:Number(document.getElementById('poolHours').value),pools});document.getElementById('poolList').dataset.edited='';alert('Pool list saved. Settings on miner unchanged.');refresh()}catch(e){alert(e.message)}}
+async function refresh(){try{let x=await request('/state');document.getElementById('status').textContent=x.status; if(document.activeElement.id!=='miner')document.getElementById('miner').value=x.miner;
+if(x.baseline)document.getElementById('baseline').textContent='Original: '+x.baseline.frequency+' MHz / '+x.baseline.coreVoltage+' mV. Selected: '+(x.selected?x.selected.frequency+' MHz / '+x.selected.coreVoltage+' mV':'not locked');
+let m=x.latest;if(m){document.getElementById('hash').textContent=(m.gh/1000).toFixed(3)+' TH/s';document.getElementById('power').textContent=m.watts.toFixed(1)+' W';document.getElementById('temp').textContent=m.asic_temp.toFixed(1)+' °C';document.getElementById('shares').textContent=m.accepted+' / '+m.rejected}
+document.getElementById('rows').innerHTML=(x.results||[]).map(r=>'<tr><td>'+r.frequency+' MHz</td><td>'+r.coreVoltage+' mV</td><td>'+(r.gh||'—')+'</td><td>'+(r.watts||'—')+'</td><td>'+(r.gh_per_w||'—')+'</td><td>'+(r.ok?'PASS':r.reason||'FAIL')+'</td></tr>').join('');document.getElementById('log').textContent=(x.messages||[]).slice(-35).map(m=>m.at+' '+m.level.toUpperCase()+': '+m.message).join('\n');
+let p=x.pool_monitor;if(p){document.getElementById('poolStatus').textContent='Scan: '+(p.running?'IN PROGRESS':p.last_scan||'not yet completed')+' · Profiles: '+p.config.pools.length+' · Advisory only';
+if(document.activeElement.id!=='poolList' && !document.getElementById('poolList').dataset.edited){document.getElementById('poolList').value=JSON.stringify(p.config.pools.map(y=>{let z={...y};delete z.has_password;return z}),null,2)}
+if(document.activeElement.id!=='poolHours')document.getElementById('poolHours').value=p.config.interval_hours;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.getElementById('poolRows').innerHTML=p.results.map(y=>'<tr><td>'+esc(y.name)+'</td><td>'+esc(y.host)+':'+esc(y.port)+'</td><td>'+ (y.dns_ok?'OK':'FAIL')+'</td><td>'+(y.reachable?'OK':'FAIL')+'</td><td>'+esc(y.latency_ms??'—')+' ms</td><td>'+esc(y.checked_at)+'</td></tr>').join('');}}catch(e){console.error(e)}}
+document.getElementById('poolList').addEventListener('input',()=>{document.getElementById('poolList').dataset.edited='1'});
+refresh();setInterval(refresh,5000);
+</script></body></html>'''
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_json(self, obj, code=200):
+        b=json.dumps(obj).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type','application/json; charset=utf-8')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Length', str(len(b)))
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path == '/':
+            b=PAGE.replace('window.autotuneToken}', f'window.autotuneToken}}').encode('utf-8')
+            # Per-process token placed in page, not persisted in files.
+            b=b.replace(b'<script>\nasync function request',f'<script>\nwindow.autotuneToken={json.dumps(TOKEN)};\nasync function request'.encode())
+            self.send_response(200)
+            self.send_header('Content-Type','text/html; charset=utf-8')
+            self.send_header('Content-Security-Policy', "default-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'")
+            self.send_header('Content-Length',str(len(b)))
+            self.end_headers();self.wfile.write(b)
+        elif self.path == '/state':
+            with LOCK:
+                state=STATE.copy()
+            state['pool_monitor']=POOL_MONITOR.public() if POOL_MONITOR else None
+            self.send_json(state)
+        else:
+            self.send_json({'error':'Not found'},404)
+
+    def do_POST(self):
+        global THREAD
+        if self.headers.get('X-Controller-Token') != TOKEN:
+            return self.send_json({'error':'Controller token required'},403)
+        try:
+            if int(self.headers.get('Content-Length','0'))>10000:
+                return self.send_json({'error':'Body too large'},413)
+            data=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))) or b'{}')
+            if self.path == '/action/connect':
+                if THREAD and THREAD.is_alive():
+                    raise ValueError('Cannot change miner during active tuning')
+                host,port=as_host(data.get('miner',''))
+                with LOCK:
+                    STATE['miner']=host+((':'+str(port)) if port != 80 else '')
+                    persist()
+                s=setting_snapshot()
+                x=read_metric()
+                event('info',f'Connected to {host}: {s["frequency"]} MHz / {s["coreVoltage"]} mV, {x["asics"]} chips')
+                return self.send_json({'frequency':s['frequency'],'coreVoltage':s['coreVoltage']})
+            if self.path == '/action/start':
+                if THREAD and THREAD.is_alive():
+                    raise ValueError('A tuning run is already active')
+                if not data.get('confirmed') or data.get('mode') not in ('efficiency','hashrate'):
+                    raise ValueError('Risk acknowledgement and optimization objective required')
+                if not 600<=int(data.get('warmup_seconds',0))<=3600 or not 900<=int(data.get('dwell_seconds',0))<=7200:
+                    raise ValueError('Warmup must be 10-60min and measurement 15-120min')
+                if not 50<=float(data.get('max_watts',0))<=150 or not 45<=float(data.get('max_asic_temp',0))<=70 or not 45<=float(data.get('max_vr_temp',0))<=85:
+                    raise ValueError('Safety limits outside supported ranges')
+                STOP.clear()
+                THREAD=threading.Thread(target=run_tune,args=(data,),daemon=True)
+                THREAD.start()
+                return self.send_json({'started':True})
+            if self.path == '/action/pool-config':
+                POOL_MONITOR.set_config(data)
+                return self.send_json({'saved':True})
+            if self.path == '/action/pool-scan':
+                return self.send_json({'launched':POOL_MONITOR.launch()})
+            if self.path == '/action/stop':
+                STOP.set();event('warning','STOP requested; restore will occur when worker reads flag')
+                return self.send_json({'stopping':True})
+            raise ValueError('Unknown action')
+        except Exception as exc:
+            return self.send_json({'error':str(exc)},400)
+
+
+def main():
+    global POOL_MONITOR
+    p=argparse.ArgumentParser()
+    p.add_argument('--miner',default=DEFAULT_MINER)
+    p.add_argument('--port',default=8765,type=int)
+    args=p.parse_args()
+    with LOCK:
+        if STATE_FILE.exists():
+            try:
+                old=json.loads(STATE_FILE.read_text(encoding='utf-8'))
+                STATE['messages']=old.get('messages',[])[-100:]
+                STATE['results']=old.get('results',[])
+                # Deliberately DO NOT restart tuning after a controller crash.
+                if old.get('status','idle') not in ('idle','locked','stopped'):
+                    STATE['status']='interrupted'
+                    STATE['last_error']='Previous controller ended during tuning. Review the miner settings before restarting.'
+                    STATE['baseline']=old.get('baseline')
+                    STATE['selected']=old.get('selected')
+                    STATE['applied']=old.get('applied')
+            except (OSError,ValueError):
+                pass
+        STATE['miner']=args.miner
+        persist()
+    POOL_MONITOR=Monitor(write_event=lambda level,message: event(level,message))
+    server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
+    print('NerdQAxe++ AutoTune:',f'http://127.0.0.1:{args.port}')
+    print('Local only. Close browser does not stop tuning; keep this console and PC running.')
+    print('If script/PC is killed mid-tune, firmware has no autonomous revert. Verify settings.')
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('Stopping (CTRL-C).')
+        STOP.set()
+        if THREAD and THREAD.is_alive():
+            print('Restoring original settings; keep this console open until complete...')
+            THREAD.join()
+        if POOL_MONITOR: POOL_MONITOR.stop.set()
+        server.server_close()
+
+if __name__=='__main__':
+    main()
