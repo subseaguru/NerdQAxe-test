@@ -103,5 +103,5 @@ software package, cloud account, or on-miner installation is needed to review
 this source branch.
 
 **Local simulated checks:** run
-\`python -m unittest -v test_health_watch.py\` from \`windows-autotune/\`.
+`python -m unittest -v test_health_watch.py` from `windows-autotune/`.
 These tests use synthesized telemetry and do not contact the miner.
