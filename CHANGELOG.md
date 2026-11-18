@@ -1,5 +1,15 @@
 # CHANGELOG — subseaguru-NerdQAxe++-fix
 
+### Pool-side cross-check — Nov 18
+
+- Source: [DGB SoloPool updated snapshot](benchmarks/2026-11-18-solopool-snapshot.md) (user-provided JSON; no firmware code change).
+- Worker online 1/1, `validShares=94`, `invalidShares=0`, `staleShares=0`, `totalBlocks=0`.
+- **Critical correction:** SoloPool.org states that displayed worker share counts are **rolling six-hour counts**, not all-time totals. Do not interpret yesterday's 31 versus today's 94 as +63 shares submitted across the overnight run.
+- `roundShares` increased by 78,375,000 over ~20 hours between pool last-share timestamps. If cumulative difficulty-weighted work, that implies ~4.67 TH/s accounted by pool (conditional interpretation; not confirmed by site).
+- Pool instantaneous and average estimated hashrates fluctuated, while hardware remains ~4.85 TH/s. No basis for calling this a firmware performance regression.
+- First snapshot preceded experimental firmware boot by roughly 49 minutes, so the full 20-hour cross-snapshot interval cannot be assigned exclusively to patched firmware.
+- No new personal best share or block. Continue monitoring; no source change justified.
+
 ## Evaluation — 2026-11-18 — Overnight comparison of first patched build
 
 **Source:** [Overnight vs. original report](benchmarks/2026-11-18-overnight-vs-original.md), prepared from all three user-uploaded diagnostic files. This is a test observation; **no new firmware code change**.
