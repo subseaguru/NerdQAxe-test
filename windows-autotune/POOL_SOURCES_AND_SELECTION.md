@@ -16,13 +16,29 @@
 - MiningPoolStats itself warns that **PPS values are reported by pools and actual earnings may differ**. Use cross-checks against primary pool documentation, miner Stratum data and pool-side share/acceptance observations.
 - Keep source provenance (URL, fetch UTC, source timestamp if supplied, currency, units, and data confidence) with every measurement. Never interpret cached/stale pages as real-time.
 
+## Added discovery and machine-data source — Minerstat
+
+- Mining pool catalog: https://minerstat.com/pools
+- **Official mining data API documentation:** https://minerstat.com/api-docs
+- Developer portal/API-key entry: https://minerstat.com/api-docs (follow the portal link from here).
+- Additional mining tools: https://minerstat.com/tools (includes a Stratum endpoint TCP/pool-status checker).
+- The live catalog presents **96 listed pools** at the time inspected, their supported coins and fee data, and claims continuous status checking with dead pools delisted. **This is discovery information, not a proof that all pools support DGB/BCH SHA-256d or accept this miner.**
+- Minerstat advertises a documented API for **coins, hardware, algorithms, pools, network data, profitability rankings and freshness metadata**. This makes it a stronger candidate for automated machine ingestion than undocumented website scraping.
+- **Free tier at inspection:** 100 API requests per month, free responses capped at 20 results. Developer tier advertised at 5,000 requests/month. These are published plan details that can change; check before implementation. At the free limit, polling once every six hours (~120 calls/month) would exceed allowance **even with only one request per scan**; prefer caching, conditional requests if offered and a configurable budget, e.g. <=3 calls/day (~90/month) for one endpoint, leaving headroom.
+- Do not build against guessed v3 endpoint paths, credentials or return schemas: inspect official API documentation, authenticate, verify specific endpoint contracts and license/rate limits before enabling.
+- Store the API key locally, never in public GitHub or in AI prompts. Track request budgets, expiry, missing fields, stale timestamps, upstream outages, and currency/algorithm consistency.
+- Suggested data roles: (1) Minerstat catalog + API for candidate discovery and comparable recent mining economic metrics; (2) MiningPoolStats for independent cross-check; (3) verified official pool terms/configuration for fee/payout/Stratum endpoint; (4) **our actual NerdQAxe++ device and pool-side accepted/stale shares** for operational score.
+- **Safety:** An AI may rank candidate pool *IDs*, but cannot invent pool endpoints or replace the operator's approved payout wallet. Only validated, configured SHA-256d destinations may enter the automatic switching process.
+
 ### Current primary source websites
 
-1. https://miningpoolstats.stream/ — independent aggregation/discovery.
-2. https://miningpoolstats.stream/index2.php?page=digibyte-sha — DGB SHA-256 listings.
-3. https://solopool.org/ — SoloPool coin overview; advertised pool fee 2% from Sep 1, 2026 (reconfirm when used).
-4. https://dgb-sha.solopool.org/ — DGB SHA256 SoloPool official site.
-5. https://bch.solopool.org/ — Bitcoin Cash SoloPool official site.
+1. https://minerstat.com/pools — searchable catalog of pools and supported coins/fees.
+2. https://minerstat.com/api-docs — documented mining data API, key registration and usage limits.
+3. https://miningpoolstats.stream/ — independent aggregation/discovery.
+4. https://miningpoolstats.stream/index2.php?page=digibyte-sha — DGB SHA-256 listings.
+5. https://solopool.org/ — SoloPool coin overview; advertised pool fee 2% from Sep 1, 2026 (reconfirm when used).
+6. https://dgb-sha.solopool.org/ — DGB SHA256 SoloPool official site.
+7. https://bch.solopool.org/ — Bitcoin Cash SoloPool official site.
 
 ## Configurations recorded from user's November 18 screenshots
 
