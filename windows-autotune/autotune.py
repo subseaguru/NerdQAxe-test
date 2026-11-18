@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from pool_monitor import Monitor
 from log_export import build_archive
+from health_watch import HealthWatch
 
 DATA = Path(__file__).resolve().parent / 'data'
 DATA.mkdir(exist_ok=True)
@@ -31,6 +32,10 @@ STOP = threading.Event()
 THREAD = None
 TOKEN = secrets.token_urlsafe(24)
 POOL_MONITOR = None
+HEALTH_WATCH = HealthWatch()
+WATCH_STOP = threading.Event()
+WATCH_ENABLED = threading.Event()
+WATCH_THREAD = None
 
 
 def stamp():
@@ -128,6 +133,34 @@ def read_metric():
         STATE['latest'] = x
         persist()
     return x
+
+
+def health_poll_once():
+    """Read-only GET; incidents are advisory and never trigger hardware writes."""
+    try:
+        reading = metric(api('GET', '/api/v2/dashboard', timeout=5))
+    except Exception:
+        transitions = HEALTH_WATCH.unavailable()
+    else:
+        transitions = HEALTH_WATCH.observe(reading)
+    for change in transitions:
+        level = 'info' if change['status'] == 'cleared' else 'warning'
+        event(level, f"Health advisory {change['status']}: {change['message']}",
+              source='health_watch', incident_code=change['code'])
+
+
+def health_loop():
+    """Poll only after an operator connects. Suspend while a tuning run is active."""
+    while not WATCH_STOP.wait(30):
+        if not WATCH_ENABLED.is_set():
+            continue
+        if THREAD and THREAD.is_alive():
+            HEALTH_WATCH.reset()
+            continue
+        try:
+            health_poll_once()
+        except Exception as exc:
+            event('error', f'Health watch internal error: {type(exc).__name__}')
 
 
 def safety(x, limits, previous=None):
@@ -345,6 +378,7 @@ button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{paddi
 <label>Pool profiles (JSON array; coin DGB, algorithm SHA256d)</label><textarea id="poolList" rows="8" spellcheck="false"></textarea>
 <p id="poolStatus" class="muted"></p><table><thead><tr><th>Pool</th><th>Endpoint</th><th>DNS</th><th>TCP/TLS</th><th>Median connect</th><th>Last checked</th></tr></thead><tbody id="poolRows"></tbody></table>
 <p class="warning">Fastest reachable endpoint is not necessarily the most profitable or safest pool. Automatic pool switching is intentionally NOT enabled in this version.</p></div>
+<div class="panel"><h2>Miner health watch (read-only)</h2><p class="muted">Runs every 30 seconds after Connect &amp; Inspect, and pauses during a tuning sweep. Detects sustained hashrate stalls, ASIC faults, missing telemetry and thermal concerns. Reports incidents only; NO restarts, pool changes, or frequency/voltage changes.</p><p class="muted" id="healthStatus">Not connected</p><pre id="healthIncidents">No observations yet</pre></div>
 <div class="panel"><h2>Download diagnostics</h2><p class="muted">Export all saved AutoTune results, full activity log, pool-check history and a redacted session snapshot in one ZIP. The export does not include credentials, wallet addresses or raw miner firmware logs.</p><button class="secondary" onclick="downloadLogs()">Download All AutoTune Logs (.zip)</button><span id="downloadStatus" class="muted" style="margin-left:12px"></span></div>
 <div class="panel"><h2>Results</h2><table><thead><tr><th>Frequency</th><th>Voltage</th><th>10m hashrate</th><th>Power</th><th>GH/W</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Activity log</h2><pre id="log"></pre></div>
 <script>
@@ -363,7 +397,17 @@ let p=x.pool_monitor;if(p){document.getElementById('poolStatus').textContent='Sc
 if(document.activeElement.id!=='poolList' && !document.getElementById('poolList').dataset.edited){document.getElementById('poolList').value=JSON.stringify(p.config.pools.map(y=>{let z={...y};delete z.has_password;return z}),null,2)}
 if(document.activeElement.id!=='poolHours')document.getElementById('poolHours').value=p.config.interval_hours;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-document.getElementById('poolRows').innerHTML=p.results.map(y=>'<tr><td>'+esc(y.name)+'</td><td>'+esc(y.host)+':'+esc(y.port)+'</td><td>'+ (y.dns_ok?'OK':'FAIL')+'</td><td>'+(y.reachable?'OK':'FAIL')+'</td><td>'+esc(y.latency_ms??'—')+' ms</td><td>'+esc(y.checked_at)+'</td></tr>').join('');}}catch(e){console.error(e)}}
+document.getElementById('poolRows').innerHTML=p.results.map(y=>'<tr><td>'+esc(y.name)+'</td><td>'+esc(y.host)+':'+esc(y.port)+'</td><td>'+ (y.dns_ok?'OK':'FAIL')+'</td><td>'+(y.reachable?'OK':'FAIL')+'</td><td>'+esc(y.latency_ms??'—')+' ms</td><td>'+esc(y.checked_at)+'</td></tr>').join('');}
+let h=x.health_watch;
+if(h){
+  document.getElementById('healthStatus').textContent=h.enabled
+    ?'Read-only · last check: '+(h.last_checked||'pending')+' · active incidents: '+(h.active||[]).length
+    :'Inactive until Connect & Inspect';
+  document.getElementById('healthIncidents').textContent=(h.active||[]).length
+    ?h.active.map(i=>i.at+' ['+i.severity.toUpperCase()+'] '+i.message).join('\n')
+    :'No active incidents reported (not proof of healthy hardware)';
+}
+}catch(e){console.error(e)}}
 document.getElementById('poolList').addEventListener('input',()=>{document.getElementById('poolList').dataset.edited='1'});
 refresh();setInterval(refresh,5000);
 </script></body></html>'''
@@ -413,6 +457,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state=STATE.copy()
             state['pool_monitor']=POOL_MONITOR.public() if POOL_MONITOR else None
+            state['health_watch']=HEALTH_WATCH.snapshot()
             self.send_json(state)
         else:
             self.send_json({'error':'Not found'},404)
@@ -434,6 +479,9 @@ class Handler(BaseHTTPRequestHandler):
                     persist()
                 s=setting_snapshot()
                 x=read_metric()
+                HEALTH_WATCH.new_target()
+                HEALTH_WATCH.observe(x)
+                WATCH_ENABLED.set()
                 event('info',f'Connected to {host}: {s["frequency"]} MHz / {s["coreVoltage"]} mV, {x["asics"]} chips')
                 return self.send_json({'frequency':s['frequency'],'coreVoltage':s['coreVoltage']})
             if self.path == '/action/start':
@@ -463,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global POOL_MONITOR
+    global POOL_MONITOR, WATCH_THREAD
     p=argparse.ArgumentParser()
     p.add_argument('--miner',default=DEFAULT_MINER)
     p.add_argument('--port',default=8765,type=int)
@@ -486,6 +534,8 @@ def main():
         STATE['miner']=args.miner
         persist()
     POOL_MONITOR=Monitor(write_event=lambda level,message: event(level,message))
+    WATCH_THREAD=threading.Thread(target=health_loop,daemon=True,name='health-watch')
+    WATCH_THREAD.start()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     print('NerdQAxe++ AutoTune:',f'http://127.0.0.1:{args.port}')
     print('Local only. Close browser does not stop tuning; keep this console and PC running.')
@@ -499,6 +549,7 @@ def main():
             print('Restoring original settings; keep this console open until complete...')
             THREAD.join()
         if POOL_MONITOR: POOL_MONITOR.stop.set()
+        WATCH_STOP.set()
         server.server_close()
 
 if __name__=='__main__':
