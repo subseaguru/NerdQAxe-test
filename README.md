@@ -55,3 +55,15 @@ At v1.1.2: ~4.85 TH/s, ~93.5W, ~-65dBm Wi-Fi. A short log sample included rapid 
 - [x] Initial on-device startup, four-chip hashing and Stratum notification processing verified
 - [ ] Updated build version confirmed on device and long-term Wi-Fi recovery validated
 - [ ] Ready to recommend flashing
+
+## Windows AutoTune Controller — v0.1
+
+The separate [Windows controller source](windows-autotune/README.md) is now maintained in this repository:
+
+- `windows-autotune/autotune.py` — localhost dashboard and supervised conservative ASIC tuning controller
+- `windows-autotune/pool_monitor.py` — scheduled read-only pool connectivity checks
+- `windows-autotune/START_WINDOWS.bat` — Windows launcher
+- `windows-autotune/test_controller.py` — simulated API and safety checks
+- `windows-autotune/README.md` — setup, controls, limitations and roadmap
+
+**Important:** This first version is supervised-only. The miner-side recovery watchdog has not been implemented, pool switching is disabled, and AI API integration is deferred. The control and health tests were run offline against simulations, not validated on the physical miner. Never leave the autotuning sweep unattended.
