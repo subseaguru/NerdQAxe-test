@@ -75,3 +75,25 @@ class TestController(unittest.TestCase):
         self.assertTrue(x['reachable']);self.assertEqual(x['successes'],2)
 
 if __name__=='__main__':unittest.main()
+
+class TestLogExport(unittest.TestCase):
+    def test_all_persisted_log_data_exported_and_sensitive_data_redacted(self):
+        import io, tempfile, zipfile
+        from pathlib import Path
+        from log_export import build_archive
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            (p/'events.jsonl').write_text(json.dumps({'message':'connect password=abc123','username':'myuser'})+'\n',encoding='utf-8')
+            (p/'results.csv').write_text('frequency,coreVoltage,score\n595,1160,54.11\n',encoding='utf-8')
+            (p/'session.json').write_text(json.dumps({'plan':{'mode':'efficiency'},'password':'secret123'}),encoding='utf-8')
+            (p/'pool_checks.csv').write_text('name,reachable\nSoloPool,True\n',encoding='utf-8')
+            (p/'pools.json').write_text('my-dont-export-this-credential',encoding='utf-8')
+            archive=zipfile.ZipFile(io.BytesIO(build_archive(p)))
+            self.assertTrue(set(('results.csv','events.jsonl','session.json','pool_checks.csv','manifest.json')).issubset(archive.namelist()))
+            self.assertNotIn('pools.json',archive.namelist())
+            data=' '.join(archive.read(name).decode() for name in archive.namelist())
+            self.assertNotIn('abc123',data)
+            self.assertNotIn('secret123',data)
+            self.assertNotIn('myuser',data)
+            self.assertIn('efficiency',data)
+            self.assertIn('54.11',data)
