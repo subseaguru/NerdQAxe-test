@@ -154,6 +154,35 @@ The operator wants the future AI selector to distinguish coins and mining protoc
 
 **Implementation status:** This is a specification recorded for later work, **not yet implemented in the Windows AutoTune controller**. Current v0.1 pool monitoring remains advisory-only.
 
+## Reference project — MultiPoolMiner (reviewed 2026-11-18)
+
+- Project: https://github.com/MultiPoolMiner/MultiPoolMiner
+- Readme: https://github.com/MultiPoolMiner/MultiPoolMiner/blob/master/README.md
+- Source license: **GPL-3.0**. Study designs and logic freely, but verify obligations before copying code into this project's licensing/distribution model.
+- MultiPoolMiner targets **command-line CPU/GPU miners**, not our independently managed network ASIC. **Do not install/run it as NerdQAxe++ controller**; port ideas rather than miner launchers.
+
+| Source area | Concept to evaluate for our controller | Priority |
+| --- | --- | --- |
+| `Pools/` and `APIs/` | Modular pool adapters, normalized pool reward/profit data, network/error handling | High |
+| Benchmarking / stats in controller | Measured rather than advertised hashrate, variance, sample counts, persistence | High |
+| Profit scoring incl. power | Expected net reward with coin price, difficulty, pool fee and device watts | High |
+| Watchdog and invalid share detection | Threshold-based health checks, cooldown, failed candidate lockout and rollback | High |
+| `Balances/` | Optional pool-side payout/account audit for authenticated pools such as Mining-Dutch | Medium |
+| Web GUI | Historical configuration outcomes and explicit switching decisions | Medium |
+| Launchers / `MinersLegacy/` / GPU drivers | GPU/CPU process control not applicable to BM1370 ESP32 firmware | Do not port |
+
+Specific README features include watchdog timer, power-aware profitability calculations, benchmark sampling, accepted-vs-bad-share thresholds, API-driven pool monitoring, web status GUI, and a configurable API listener. These are patterns to **evaluate, not verified drop-in modules**. Scripts/pool APIs in an older project may be outdated; audit each candidate against the present-day live API and security requirements.
+
+### NerdQAxe++ adaptation
+
+- Replace process launch/kill with miner `GET /api/v2/dashboard`, `GET/PATCH /api/v2/settings` and future miner-side failsafe/rollback.
+- Apply hardware algorithm = SHA256d; reject any multipool algorithm that cannot be computed by BM1370.
+- Apply **wallet + pool website + host:port** coin identity checks prior to ranking.
+- Calculate reward for *each coin* correctly, separating solo EV from variance; pool reported hashrate alone must not decide the winner.
+- Store pool website account credentials only in private encrypted local vault. No plaintext accounts or API credentials in public GitHub and no raw secrets provided to LLM.
+- Evaluate candidate switching only after current firmware/control safety prototype is finished, with operator-selectable mode and monitoring.
+- No source from MultiPoolMiner has been copied into NerdQAxe++ at this stage.
+
 ## Pool scoring model (future feature only)
 
 ### Stage 1: eligibility filters (non-negotiable)
