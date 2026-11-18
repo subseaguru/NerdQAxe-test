@@ -31,3 +31,7 @@ The new session shows 2026-11-18T22:37:00Z: `gh: 4847.437`, `gh1m: 4838.212`, `w
 - Alert clearly in UI when export contains **zero test results**, and show ZIP manifest omitted-file reasons.
 - Add a diagnostic route to show active `data` folder and result counts. Do not automatically search user home for private files.
 - Export unit tests passed offline, but **the user's real upgrade exposed a data migration / discoverability gap**; do not call v0.2 fully validated until recovery.
+
+## Recovery verified — second ZIP upload (2026-11-18)
+
+A second user-exported ZIP, `NerdQAxe-AutoTune-Logs-2026-11-18 (1).zip`, was inspected directly. It contains **results.csv (12 records), events.jsonl (43 records), session.json (status locked, all 12 results, plan.mode=hashrate, selected 595 MHz / 1185 mV), pool_checks.csv (3 rows), manifest.json**. This is a full archived copy of the original tuning run. The new archive confirms the download endpoint can export a complete prior session **when the correct data folder is active**; it does not prove that v0.2 automatically migrates between separate directories. The first incomplete export should be retained as a regression test for the missing-data warning requirement. No new tune or device setting change was initiated.
