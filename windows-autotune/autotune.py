@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from pool_monitor import Monitor
+from log_export import build_archive
 
 DATA = Path(__file__).resolve().parent / 'data'
 DATA.mkdir(exist_ok=True)
@@ -344,9 +345,11 @@ button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{paddi
 <label>Pool profiles (JSON array; coin DGB, algorithm SHA256d)</label><textarea id="poolList" rows="8" spellcheck="false"></textarea>
 <p id="poolStatus" class="muted"></p><table><thead><tr><th>Pool</th><th>Endpoint</th><th>DNS</th><th>TCP/TLS</th><th>Median connect</th><th>Last checked</th></tr></thead><tbody id="poolRows"></tbody></table>
 <p class="warning">Fastest reachable endpoint is not necessarily the most profitable or safest pool. Automatic pool switching is intentionally NOT enabled in this version.</p></div>
+<div class="panel"><h2>Download diagnostics</h2><p class="muted">Export all saved AutoTune results, full activity log, pool-check history and a redacted session snapshot in one ZIP. The export does not include credentials, wallet addresses or raw miner firmware logs.</p><button class="secondary" onclick="downloadLogs()">Download All AutoTune Logs (.zip)</button><span id="downloadStatus" class="muted" style="margin-left:12px"></span></div>
 <div class="panel"><h2>Results</h2><table><thead><tr><th>Frequency</th><th>Voltage</th><th>10m hashrate</th><th>Power</th><th>GH/W</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Activity log</h2><pre id="log"></pre></div>
 <script>
 async function request(path,body){let o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Controller-Token':window.autotuneToken},body:JSON.stringify(body)};let r=await fetch(path,o);let x=await r.json();if(!r.ok)throw Error(x.error||r.statusText);return x}
+async function downloadLogs(){const status=document.getElementById('downloadStatus');try{status.textContent='Preparing archive…';const r=await fetch('/download/logs.zip',{headers:{'X-Controller-Token':window.autotuneToken},cache:'no-store'});if(!r.ok){const err=await r.json();throw Error(err.error||r.statusText)}const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='NerdQAxe-AutoTune-Logs-'+new Date().toISOString().slice(0,10)+'.zip';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);status.textContent='Archive downloaded';}catch(e){status.textContent='Download failed: '+e.message}}
 async function connectMiner(){try{let x=await request('/action/connect',{miner:document.getElementById('miner').value});alert(`Connected: ${x.frequency} MHz, ${x.coreVoltage} mV`);refresh()}catch(e){alert(e.message)}}
 async function start(){if(!document.getElementById('confirm').checked){alert('Confirm the risk acknowledgement first.');return}let p={mode:document.getElementById('mode').value,warmup_seconds:60*Number(document.getElementById('warmup').value),dwell_seconds:60*Number(document.getElementById('dwell').value),max_watts:Number(document.getElementById('watts').value),max_asic_temp:Number(document.getElementById('asictemp').value),max_vr_temp:Number(document.getElementById('vrtemp').value),confirmed:true};try{await request('/action/start',p);refresh()}catch(e){alert(e.message)}}
 async function stop(){try{await request('/action/stop',{});refresh()}catch(e){alert(e.message)}}
@@ -390,6 +393,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Security-Policy', "default-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'")
             self.send_header('Content-Length',str(len(b)))
             self.end_headers();self.wfile.write(b)
+        elif self.path == '/download/logs.zip':
+            if self.headers.get('X-Controller-Token') != TOKEN:
+                return self.send_json({'error':'Controller token required'},403)
+            try:
+                with LOCK:
+                    body = build_archive(DATA)
+                self.send_response(200)
+                self.send_header('Content-Type','application/zip')
+                self.send_header('Content-Disposition','attachment; filename="NerdQAxe-AutoTune-Logs.zip"')
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (OSError, ValueError, UnicodeError) as exc:
+                self.send_json({'error':'Export failed: ' + str(exc)},500)
         elif self.path == '/state':
             with LOCK:
                 state=STATE.copy()
