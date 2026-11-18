@@ -56,3 +56,16 @@ For unattended optimization, the miner requires an **additional firmware watchdo
 `python -m unittest -v test_controller.py`
 
 Tests use a simulated NerdOS API and a local TCP endpoint. They never contact your actual miner. These passing checks are not real-hardware proof.
+
+## Download all AutoTune logs (v0.2)
+
+The dashboard includes **Download All AutoTune Logs (.zip)**, which downloads:
+- `results.csv`: all saved per-candidate tuning outcomes across runs.
+- `events.jsonl`: complete controller activity history (not just the last 35 visible messages).
+- `session.json`: the latest persisted controller state, selection objective, last results and settings (sensitive fields redacted).
+- `pool_checks.csv`: saved DNS/TCP pool reachability checks, when present.
+- `manifest.json`: export timestamp and any missing/oversize files.
+
+The ZIP does **not** include a private credential vault, pool passwords, raw firmware miner logs, the pool credential/configuration file `pools.json`, or arbitrary files. Common wallet and credential values are redacted as defense in depth. Review before publicly sharing; do not use the ZIP as secure secret storage. The endpoint requires the local dashboard's per-process access token. Logs are generated on the **Windows PC**, so this export cannot recover history that the controller never recorded. Files over 20 MB individually or 50 MB combined are omitted and noted in the manifest.
+
+**Updating the existing installation:** close the Windows controller **only after a tuning sweep has finished**, then replace the `.py` files and README in the existing `nerdqaxe_autotune` directory with this release's files. **Do not delete your existing `data/` directory**—it contains the real sweep results and full activity history. Relaunch `START_WINDOWS.bat`. No need to flash miner firmware.
