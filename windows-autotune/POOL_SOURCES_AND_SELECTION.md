@@ -60,6 +60,48 @@ These are **two chain-specific profiles** saved in the physical miner's NerdOS S
 
 The SoloPool naming and port configuration for BCH 8002 are corroborated by a separately published hardware setup guide, but reconfirm both coins' official help/config pages before an unattended switch. Never derive coin identity solely from an IP or a port without a trusted pool definition.
 
+## Coin and pool identity resolution — REQUIRED future controller behavior
+
+The operator wants the future AI selector to distinguish coins and mining protocols automatically from **both the configured wallet/Stratum username** and the **pool website + hostname + port**. Implement this as *inference plus deterministic validation*, never guesswork:
+
+1. **Parse the miner's existing primary and fallback configuration** from `GET /api/v2/settings`. Treat each entry as an independent profile with `host, port, username, protocol, tls, password-presence`. Do not expose credentials or full payout addresses to the AI service.
+2. **Classify the payout username/address with a chain-aware parser and checksum validation**, handling common pool formats `address.worker`, `account.worker`, pool login names, and explicit chain prefixes. A `dgb1...` SegWit address suggests DigiByte (verify DGB checksum/network and supported address scheme); a bare `qq...` CashAddr payload suggests BCH but is not self-describing without its `bitcoincash:` network prefix and checksum context. Account names and generic shared-format addresses are **ambiguous**, not positive coin identification. Different coins may share address formats or overlapping character patterns; no single regex or leading letters constitute proof of ownership or payout eligibility.
+3. **Resolve the pool website, documented coin page and exact Stratum host:port** against a curated, attributed registry. Web domains such as `us1.solopool.org` can serve several coins simultaneously; the **documented endpoint/port mapping is specific to each pool** and may change. DNS resolution, TCP reachability and website title alone are not authoritative chain identification. Verify from an operator-approved official source and record `verified_at`.
+4. **Cross-check both signals.** If the address is chain-valid for coin A and the documented endpoint selects coin B, reject or flag the configuration and do not mine/switch. If one signal is ambiguous, rely on additional trusted evidence (official documentation, authenticated Stratum work details, block template/coinbase and network difficulty where available) before marking verified. In particular, a successful `mining.subscribe`/`mining.authorize` exchange does *not* prove that shares will receive the intended coin payout.
+5. **Enforce hardware algorithm separately**: the four BM1370 ASICs support SHA-256d, not every coin appearing on MiningPoolStats or Minerstat. The same ASIC can potentially mine BTC, BCH, DGB-SHA256 etc., but the target chain, payout network and economics differ.
+6. **Preserve operator-approved wallet per chain.** Maintain an encrypted/local-only address allowlist keyed by `coin + network + payout_method`; the AI only receives masked identifiers and a verified candidate profile ID, and cannot generate or overwrite the wallet. Never silently convert addresses or substitute pool registration accounts.
+7. **Classify uncertainty explicitly**: `VERIFIED` (valid payout format + documented endpoint + compatible algorithm + configured authorization + chain verification), `PROBABLE` (consistent but missing independent evidence), `AMBIGUOUS`, `CONFLICT`, `INVALID`. Only `VERIFIED` configurations may be considered by an automatic switcher; failing a post-switch accepted-share and payout/coinbase check triggers rollback.
+8. **Support intentional multi-coin switching** only after operator opt-in, wallet registration for each coin, and defensible net-reward comparisons. Do not assume a lower-difficulty coin gives better economic value or makes solo work less risky; compare expected reward value, fees and volatility/variance, and record policy.
+
+### Evidence already supplied from NerdOS screenshots
+
+- **Primary slot:** `us1.solopool.org:8004` + DGB `dgb1...` payout-format username; website shown `dgb-sha.solopool.org`; **DGB SHA-256d profile**. Current source confidence: user screenshot configuration plus referenced pool website.
+- **Fallback slot:** `us1.solopool.org:8002` + BCH CashAddr-style `qq...` username; website `bch.solopool.org`; **BCH SHA-256d profile**, *not* a second DGB endpoint. Bare CashAddr requires prefix-aware network validation for conclusive checksum.
+- Both slots reuse the same hostname and Stratum V1 protocol, illustrating why hostname-only classification is unsound.
+- Screenshots reveal only masked passwords. No keys/private wallet material were extracted or should be placed in GitHub.
+- A pool profile's displayed wallet and endpoint are user-entered settings, not independent evidence of actual payout; verify supported coin and intended reward distribution before autonomous operation.
+
+### Suggested internal output (example, no real wallet)
+
+```json
+{
+  "profile_id": "primary-solopool-dgb",
+  "coin": "DGB",
+  "network": "mainnet",
+  "algorithm": "SHA256d",
+  "pool_host": "us1.solopool.org",
+  "pool_port": 8004,
+  "address_type": "DGB-segwit",
+  "wallet_match": "valid-format-pending-chain-check",
+  "endpoint_match": "documented-pool-mapping-pending-current-check",
+  "identity_status": "PROBABLE",
+  "safe_to_auto_switch": false,
+  "reasons": ["Wallet prefix and port indicate DGB; independent endpoint and payout verification required"]
+}
+```
+
+**Implementation status:** This is a specification recorded for later work, **not yet implemented in the Windows AutoTune controller**. Current v0.1 pool monitoring remains advisory-only.
+
 ## Pool scoring model (future feature only)
 
 ### Stage 1: eligibility filters (non-negotiable)
