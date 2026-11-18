@@ -30,3 +30,11 @@
 ## Verification
 
 Selection logic checked against current GitHub source `windows-autotune/autotune.py`; no runtime access to Windows controller. No changes to firmware or miner were made by this analysis.
+
+## Confirmed selection mode from operator's exported session.json
+
+The exported `session.json` subsequently supplied by the operator explicitly records `plan.mode = "hashrate"`, `status = "locked"`, and `selected = {frequency: 595, coreVoltage: 1185}`. Thus the locked baseline is **expected behavior for the selected hashrate objective**, not evidence of a code defect. The efficiency leader 595 MHz / 1160 mV remains the preferred candidate for a separate supervised efficiency/stability experiment. Keep this distinction visible in future UI and export logs.
+
+## Short hardware capture after sweep — 16:34 CST
+
+Operator-uploaded `logs_20261118_163434.txt` contains only 10 entries around 16:34:32–33 CST. ASIC history: **1m 4866.505 GH/s**, **10m 4843.454 GH/s**, **1h 4824.898 GH/s**, 1d 4791.407 GH/s. Input power **95.50 W** (single measurement), VR output about **1.18 V** rounded, ASIC **50.94°C**, regulator external **53.62°C**, regulator internal **60.5°C**, fan 0 **1922 RPM**, fan 1 reported **0 RPM** with controller requesting 100% for fan 1. Uptime monotonic **95,667.746 sec = 26h34m27.7s**. No Stratum, share, or WiFi diagnostics in the capture. Increased power and temperature vs earlier samples cannot alone be attributed to tuning because environmental and electrical conditions may differ. No fault evident in the brief snippet.
