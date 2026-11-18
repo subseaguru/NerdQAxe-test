@@ -24,6 +24,15 @@
 - **WATCH-002 — Invalid ping target for inference:** ICMP output targets `127.0.0.1` while reporting ~75 ms RTT. Do not interpret this number as verified SoloPool latency; validate pool hostname/IP mapping separately.
 - **Open:** controlled Wi-Fi AP outage/recovery test, full >=24h pre/post comparable pool-side share data, and hardware validation of the separate build-label correction (`0.1.1`).
 
+### Additional hardware log — Nov 18 at 09:46 CST
+
+- Added [fourth short capture comparison](benchmarks/2026-11-18-0946-short-hardware-check.md).
+- Device uptime **19h46m**, consistent with first patched boot on Nov 17; 4 ASICs hashing, **4.884 TH/s** mean chip-monitor readings, **93.94 W** mean input power, **48.97°C** mean ASIC temperature.
+- 3 Stratum notifications had corresponding external-trigger timing records (**5.949, 6.011, 5.994 ms**).
+- No Wi-Fi disconnect, Stratum error, device reset or mining submission was recorded in this **24-second** capture. Lack of submissions in such a short window is not a reject.
+- The user has launched the Windows controller, but the miner log alone **does not demonstrate that the tuner changed any settings**; controller-side event/results logs are required for attribution.
+- No new firmware code change warranted.
+
 ## 2026-11-18 — Windows AutoTune v0.1 prototype repository import
 
 - Added [Windows controller](windows-autotune/README.md), Python backend/dashboard, scheduled read-only pool health checker, Windows launcher, and simulated integration tests.
