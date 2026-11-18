@@ -24,6 +24,14 @@
 - **WATCH-002 — Invalid ping target for inference:** ICMP output targets `127.0.0.1` while reporting ~75 ms RTT. Do not interpret this number as verified SoloPool latency; validate pool hostname/IP mapping separately.
 - **Open:** controlled Wi-Fi AP outage/recovery test, full >=24h pre/post comparable pool-side share data, and hardware validation of the separate build-label correction (`0.1.1`).
 
+## 2026-11-18 — Windows AutoTune v0.1 prototype repository import
+
+- Added [Windows controller](windows-autotune/README.md), Python backend/dashboard, scheduled read-only pool health checker, Windows launcher, and simulated integration tests.
+- Program communicates using stock v1.1.2 `/api/v2/dashboard` and `/api/v2/settings` interfaces. No firmware update is needed for this prototype.
+- Conservative profile experiments are **supervised only** until a miner-resident watchdog and automatic fail-safe rollback exist. No automatic overclock or core-voltage increase.
+- Pool status module does not automatically switch pools, verify payouts, or prove pool profitability; AI provider integration and autonomous pool routing deliberately deferred.
+- All five application files are committed in `windows-autotune/`. Historical test data, private configurations, wallet/user identifiers and runtime state are not included in GitHub.
+
 Independent experimental firmware work for **NerdQAxe++ (4 × BM1370)**. Not an official NerdOS release.
 
 ## 0.1.1 — 2026-11-17 — Release-version metadata correction
