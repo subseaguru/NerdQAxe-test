@@ -1,5 +1,19 @@
 # CHANGELOG — subseaguru-NerdQAxe++-fix
 
+## Evaluation — 2026-11-18 — Overnight comparison of first patched build
+
+**Source:** [Overnight vs. original report](benchmarks/2026-11-18-overnight-vs-original.md), prepared from all three user-uploaded diagnostic files. This is a test observation; **no new firmware code change**.
+
+- **Continuous boot session confirmed:** first patched log implies boot on November 17 at 14:00:06 CST; overnight log implies 14:00:05 CST. Approximately **19h07m uptime** and no intervening device reboot. Only **32m55s of recent raw logs** were retained; this is not proof of continuous pool connection overnight.
+- **No demonstrated hashrate increase:** original latest 1h 4.854694 TH/s versus overnight latest 1h 4.851121 TH/s (−0.074%). Original latest 10m 4.848915 versus overnight 4.848153 TH/s (−0.016%). The new 1-day measure is incomplete (starred).
+- **Comparable power and temperature:** 93.476 vs. 93.928 W mean, 48.366°C vs. 48.789°C mean. The immediate-postflash fan percentage was not the overnight steady-state fan percentage.
+- **Share processing:** 10 of 10 `mining.submit` requests accepted in the new 33-minute capture; no rejects, Stratum reconnects or Wi-Fi disconnect messages appeared in that window.
+- **Job timing:** 134 external-trigger-to-ASIC-send records, median **5.912 ms**, mean **6.338 ms**, p95 **11.455 ms**, maximum **18.739 ms**. The original firmware lacks the same instrumentation; therefore **do not claim measured latency reduction**.
+- **Apparent 134/133 notification discrepancy resolved:** 134 notifications and 134 job-send timing records but only 133 `New Work Received` logs. Successive jobs `ef99` and `ef9a` had the same nTime, and the upstream log prints only if nTime changes. Both notifications still triggered work.
+- **WATCH-001 — Unexplained network counters:** IP `drop` rose by 946 and ARP `drop` by 185 across six 5-minute health intervals. TCP and link drops/errors stayed at zero; these counters do **not** demonstrate lost submitted shares. Source attribution unresolved, continue monitoring.
+- **WATCH-002 — Invalid ping target for inference:** ICMP output targets `127.0.0.1` while reporting ~75 ms RTT. Do not interpret this number as verified SoloPool latency; validate pool hostname/IP mapping separately.
+- **Open:** controlled Wi-Fi AP outage/recovery test, full >=24h pre/post comparable pool-side share data, and hardware validation of the separate build-label correction (`0.1.1`).
+
 Independent experimental firmware work for **NerdQAxe++ (4 × BM1370)**. Not an official NerdOS release.
 
 ## 0.1.1 — 2026-11-17 — Release-version metadata correction
