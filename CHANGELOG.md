@@ -1,3 +1,11 @@
+## 2026-11-18 — Windows AutoTune v0.2: export all saved diagnostics
+
+- Added a **Download All AutoTune Logs (.zip)** button to the local Windows dashboard.
+- New token-protected `GET /download/logs.zip` route creates a ZIP from saved controller logs: `results.csv`, `events.jsonl`, `session.json`, `pool_checks.csv` (when present) and `manifest.json`.
+- Export reads only allowlisted local files, excludes `pools.json`, password vault and unknown files, redacts common private fields and limits archive input size; users should review before public sharing.
+- New `log_export.py`, updated setup instructions and a privacy/export unit test. **All 7 offline tests passed**. No physical-miner validation of the new endpoint yet; no changes to firmware or tuning algorithm.
+- Download package: `NerdQAxe-AutoTune-Windows-v0.2.zip`; **preserve existing Windows `data/` directory** when upgrading so the first 12-candidate sweep remains available.
+
 # CHANGELOG — subseaguru-NerdQAxe++-fix
 
 ### Pool-side cross-check — Nov 18
