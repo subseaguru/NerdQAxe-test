@@ -60,6 +60,58 @@ These are **two chain-specific profiles** saved in the physical miner's NerdOS S
 
 The SoloPool naming and port configuration for BCH 8002 are corroborated by a separately published hardware setup guide, but reconfirm both coins' official help/config pages before an unattended switch. Never derive coin identity solely from an IP or a port without a trusted pool definition.
 
+## No-paid-data-API extraction architecture — operator requirement (2026-11-18)
+
+**Goal:** Support Minerstat (https://minerstat.com/pools) and other specifically approved mining-stat websites through a **local browser/extraction adapter**, without depending on a paid Minerstat subscription. This is a *future enhancement*, not an active v0.1 feature.
+
+### Preferred staged strategy
+
+1. **Browser-render first, parse deterministically.** An allowlisted Windows-hosted Chromium/Playwright process visits an operator-approved public pool/statistics page (e.g., Minerstat pools), waits for relevant content, extracts DOM table rows, semantic HTML, JSON-LD or publicly accessible JSON already delivered to the page (only where website rules permit), and normalizes into the dashboard's internal JSON schema.
+2. **Vision fallback.** If the expected structured elements are absent, the browser captures a screenshot of the actual page. A user-selected **vision-capable AI** may locate and interpret relevant on-screen values. Results must include visible evidence (screenshot reference, field bounding box/quote, extraction timestamp) and a confidence level; unverified or contradictory values are not actionable. Reading a page screenshot **does not guarantee** all data was visible; hidden rows, sorting and pagination must be handled.
+3. **Local website-to-API adapter.** The selected crawler exports source-tagged JSON to the controller via local-only endpoints (for example, `GET /api/pool-sources`, `GET /api/pool-sources/<source-id>/latest`, and a scheduled refresh mechanism). These examples describe **our own local API**, not undocumented endpoints on Minerstat.
+4. **Freshness and permissions.** Obey terms, robots restrictions and rate limits; never bypass authentication/paywalls, CAPTCHAs or access restrictions. Respect a small concurrency budget, cache results, back off after HTTP errors and give every record `source_url`, `observed_at_utc`, `site_timestamp` if available, `extractor_version`, `confidence` and original units. Publicly visible information may still be incomplete; do not invent missing fields.
+5. **Independent cross-check.** Compare Minerstat against MiningPoolStats and official pool website/help, plus actual miner Stratum availability, uptime, hardware hashrate, power, accepted/rejected/stale shares and payout verification. Screenshots or website claims alone do not verify reward payments.
+6. **AI can analyze but does not execute arbitrary browser scripts or miner config changes.** A deterministic policy engine validates coin and SHA256d algorithm, chain-specific operator wallet allowlist, pool endpoint and port, payout eligibility, data quality, score thresholds, time between switches and rollback protection. If unresolved, temporarily reject candidate and investigate, without interrupting the current pool.
+7. **No paid Minerstat key required for website mode.** A separately optional official API adapter may be enabled by the operator, but is not a prerequisite. Vision model usage might still incur provider inference charges; local vision models are an option if suitable compute resources exist.
+
+### Candidate self-hosted repositories verified November 18, 2026
+
+| Tool | GitHub | Primary use | Caveat |
+| --- | --- | --- | --- |
+| **Crawl4AI** (preferred for structured data) | https://github.com/unclecode/crawl4ai | Browser-assisted, local crawl to Markdown / structured JSON / self-hosted extraction | Requires Python/Chromium environment and website-specific extraction validation |
+| **Browser Use** (visual fallback) | https://github.com/browser-use/browser-use | Browser navigation with screenshots, AI vision and interactive page handling | More moving parts and AI inference costs; greater ambiguity in image-based numeric extraction |
+| **ScrapeGraphAI** (optional AI extraction) | https://github.com/ScrapeGraphAI/Scrapegraph-ai | Self-hosted LLM-assisted conversion of web documents into structured data | LLM still needs validation, and some configurations require a model API or significant local compute |
+
+**Engineering selection:** Begin with Crawl4AI plus explicit source-specific extraction schemas. Add screenshot + vision only for missing/complex fields. Do not add separate browser agents or model frameworks merely to perform straightforward HTML parsing.
+
+### Proposed normalized observation
+
+```json
+{
+  "source_id": "minerstat-pools",
+  "source_url": "https://minerstat.com/pools",
+  "observed_at_utc": null,
+  "website_timestamp_utc": null,
+  "collector": "browser-dom-or-vision",
+  "coin": null,
+  "algorithm": null,
+  "pool_name": null,
+  "pool_web_url": null,
+  "pool_hashrate_hs": null,
+  "network_hashrate_hs": null,
+  "fee_percent": null,
+  "payout_type": null,
+  "stratum_host": null,
+  "stratum_port": null,
+  "fields_verified": [],
+  "missing_fields": [],
+  "confidence": "unverified",
+  "evidence_path": null
+}
+```
+
+**Do not confuse source data with credentials:** wallet addresses, login tokens, passwords, AI keys and any local/private miner configuration must not be published to GitHub or sent to third-party AI services. The operator authorizes which websites the crawler may visit.
+
 ## Coin and pool identity resolution — REQUIRED future controller behavior
 
 The operator wants the future AI selector to distinguish coins and mining protocols automatically from **both the configured wallet/Stratum username** and the **pool website + hostname + port**. Implement this as *inference plus deterministic validation*, never guesswork:
