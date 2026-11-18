@@ -69,3 +69,39 @@ The dashboard includes **Download All AutoTune Logs (.zip)**, which downloads:
 The ZIP does **not** include a private credential vault, pool passwords, raw firmware miner logs, the pool credential/configuration file `pools.json`, or arbitrary files. Common wallet and credential values are redacted as defense in depth. Review before publicly sharing; do not use the ZIP as secure secret storage. The endpoint requires the local dashboard's per-process access token. Logs are generated on the **Windows PC**, so this export cannot recover history that the controller never recorded. Files over 20 MB individually or 50 MB combined are omitted and noted in the manifest.
 
 **Updating the existing installation:** close the Windows controller **only after a tuning sweep has finished**, then replace the `.py` files and README in the existing `nerdqaxe_autotune` directory with this release's files. **Do not delete your existing `data/` directory**—it contains the real sweep results and full activity history. Relaunch `START_WINDOWS.bat`. No need to flash miner firmware.
+
+## Miner health watch (experimental, read-only)
+
+The Windows dashboard includes a **Miner health watch** panel. This is the first
+stage of the autonomous recovery roadmap; it **does not recover, restart,
+overclock, change pools, or alter any miner settings**.
+
+- After the operator selects **Connect & Inspect**, the controller begins
+  polling the existing NerdOS dashboard GET endpoint every 30 seconds.
+- Monitoring pauses for an active tuning sweep; the tuning workflow is unchanged.
+- The watch distinguishes temporary telemetry failures from incidents by
+  requiring repeated observations: 3 missing telemetry polls, 3 very-low
+  1-minute hashrate polls after 10 minutes of uptime, or 2 ASIC/VR fault samples.
+- Reference warning thresholds are 65°C ASIC and 75°C voltage regulator;
+  **these are advisory observations, not verified electrical limits for this
+  Power Mining board**. Do not use a software warning threshold to justify
+  operating above the PCB, input jack, fuse-holder or regulator ratings.
+- Active incidents and transitions appear in the panel; transitions are
+  appended to the existing persistent events.jsonl file. Monitoring history
+  inside the panel is in memory and clears when the controller restarts.
+- Pool share counts are deliberately **not** treated as proof of a stalled
+  ASIC: variable share difficulty and luck make a zero-share interval ambiguous.
+- Network failures are labeled as unavailable telemetry, not as a confirmed
+  ASIC failure. Connected status alone is not proof a Stratum pool is sending
+  useful work.
+
+**Limitations:** polling is Windows-hosted, so it stops if the PC/controller
+stops or its connection fails. The firmware-side rollback watchdog is still
+not built. This is not an unattended hardware safety system; existing firmware
+protection and verified electrical ratings remain essential. No separate
+software package, cloud account, or on-miner installation is needed to review
+this source branch.
+
+**Local simulated checks:** run
+`python -m unittest -v test_health_watch.py` from `windows-autotune/`.
+These tests use synthesized telemetry and do not contact the miner.
