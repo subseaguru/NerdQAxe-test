@@ -273,7 +273,8 @@ replace_once(MAIN,
             // OTP and SNTP are normally initialized only in the mining branch.
             // Recovery mode must initialize them before authenticated release.
             if (!otp.init()) {
-                ESP_LOGE(TAG, "OTP init failed in recovery mode; service via serial/USB");
+                ESP_LOGE(TAG, "OTP init failed; recovery requires USB service");
+                for (;;) vTaskDelay(pdMS_TO_TICKS(10000));
             }
             sntp.start();
             ESP_LOGE(TAG, "Trial lockout: REST available for authenticated clearLockout; ASICs OFF");
@@ -344,6 +345,13 @@ replace_once(SETTINGS,
         } else if (strcmp(action, "abort") == 0) {
             ok = TrialGuard::abort(&failure);
         } else if (strcmp(action, "clearLockout") == 0) {
+            // Deliberate hardware-inspection acknowledgement, in addition
+            // to the existing local-network and OTP authorization.
+            if (!doc["inspectedHardware"].is<bool>() ||
+                !doc["inspectedHardware"].as<bool>()) {
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                           "inspectedHardware:true acknowledgement required");
+            }
             ok = TrialGuard::clearLockout(&failure);
         }
         if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, failure);
