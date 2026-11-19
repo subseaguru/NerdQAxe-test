@@ -136,6 +136,14 @@ def metric(d):
     return x
 
 
+def update_live_snapshot(dashboard):
+    """Refresh only selected, credential-free metrics from periodic GET."""
+    x = metric(dashboard)
+    with LOCK:
+        STATE['latest']=x
+        persist()
+
+
 def read_metric():
     x = metric(api('GET', '/api/v2/dashboard'))
     with LOCK:
@@ -474,7 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                 # No miner PATCH/setting change is initiated by this observer.
                 MINER_POOL_OBSERVER.poll(lambda:api('GET','/api/v2/dashboard',timeout=5),
                                          health=lambda:POOL_MONITOR.public() if POOL_MONITOR else None,
-                                         is_tuning=lambda:THREAD is not None and THREAD.is_alive())
+                                         is_tuning=lambda:THREAD is not None and THREAD.is_alive(),
+                                         on_sample=update_live_snapshot)
                 event('info',f'Connected to {host}: {s["frequency"]} MHz / {s["coreVoltage"]} mV, {x["asics"]} chips')
                 return self.send_json({'frequency':s['frequency'],'coreVoltage':s['coreVoltage']})
             if self.path == '/action/start':
@@ -501,7 +510,8 @@ class Handler(BaseHTTPRequestHandler):
                 ok=MINER_POOL_OBSERVER.poll(
                     lambda:api('GET','/api/v2/dashboard',timeout=5),
                     health=lambda:POOL_MONITOR.public() if POOL_MONITOR else None,
-                    is_tuning=lambda:THREAD is not None and THREAD.is_alive())
+                    is_tuning=lambda:THREAD is not None and THREAD.is_alive(),
+                    on_sample=update_live_snapshot)
                 return self.send_json({'started':ok})
             if self.path == '/action/stop':
                 if MONITOR_ONLY:
@@ -548,7 +558,7 @@ def main():
         kwargs=dict(fetch=lambda:api('GET','/api/v2/dashboard',timeout=5),
                     health=lambda:POOL_MONITOR.public() if POOL_MONITOR else None,
                     is_tuning=lambda:THREAD is not None and THREAD.is_alive(),
-                    period=60),
+                    period=60,on_sample=update_live_snapshot),
         daemon=True,name='miner-pool-readonly-observer')
     MINER_POOL_THREAD.start()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
