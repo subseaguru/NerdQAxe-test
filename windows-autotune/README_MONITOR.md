@@ -32,6 +32,19 @@ The one-minute CSV now stores 10-minute and one-minute hashrate,
 input power, ASIC/VR temperatures, computed GH/W, both fan PWM commands
 and tach RPM feedback, plus pool state and share counter changes. Main
 hashrate/power/temperature tiles update each minute after connection.
+
+UTC hourly and daily summaries are generated from each successful one-minute
+observation. The controller retains up to 14 days of hourly buckets and
+180 days of daily buckets for up to two miner addresses. The single
+baseline_rollups.json file has a strict 256 KiB maximum. Each summary
+shows actual sample counts and expected minute counts so missing time
+is not confused with normal operation. Valid share deltas are summed
+only for comparable monitoring intervals. Summaries persist across restarts
+and are included in the downloaded diagnostic ZIP.
+
+When this version is first connected, it also imports up to 60 retained
+historical minute readings to seed its baseline, without keeping another
+raw-data copy. Existing history is not erased.
 No full raw HTTP responses, raw Stratum packets or raw NerdOS scrollback
 are persistently collected by this release. Each monitoring CSV is
 size-bounded and window-limited; events are compacted automatically.
