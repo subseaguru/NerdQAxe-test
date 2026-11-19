@@ -231,10 +231,11 @@ replace_once(MAIN,
 
     esp_err_t err = gpio_install_isr_service(0);''',
     '''    Config::migrate_config();
-    // Restore any interrupted trial BEFORE board->loadSettings() and ASIC init.
-    if (!TrialGuard::recoverAtBoot()) {
-        ESP_LOGE(TAG, "Cannot recover saved tuning profile. ASIC startup blocked.");
-        vTaskSuspend(nullptr);
+    // A pending or damaged trial marker forces a network-only SAFE BOOT.
+    // ASICs never initialize until an operator explicitly clears lockout.
+    const bool trialSafeMode = !TrialGuard::recoverAtBoot();
+    if (trialSafeMode) {
+        ESP_LOGE(TAG, "Trial recovery interlock: SAFE BOOT; mining disabled");
     }
 
     esp_err_t err = gpio_install_isr_service(0);''')
@@ -244,9 +245,37 @@ replace_once(MAIN,
     '''    board->loadSettings();
     board->initBoard();
     if (!TrialGuard::startWatchdog()) {
-        ESP_LOGE(TAG, "Cannot start tuning guard watchdog. ASIC startup blocked.");
+        ESP_LOGE(TAG, "Cannot start tuning guard watchdog; mining disabled");
+        vTaskSuspend(nullptr); // no trusted guard task; physical USB service required
+    }''')
+
+replace_once(MAIN,
+    '''    const bool canSlave = board->isCanSlave();''',
+    '''    const bool canSlave = board->isCanSlave();
+    if (trialSafeMode && canSlave) {
+        ESP_LOGE(TAG, "CAN slave in trial lockout requires serial recovery");
         vTaskSuspend(nullptr);
     }''')
+replace_once(MAIN,
+    '''        // Start display-driving tasks BEFORE setup_network()''',
+    '''        // Start display-driving tasks BEFORE setup_network()''')
+replace_once(MAIN,
+    '''        xTaskCreatePSRAM(POWER_MANAGEMENT_MODULE.taskWrapper, "power mangement", 8192, (void *) &POWER_MANAGEMENT_MODULE, 10, NULL);
+        SYSTEM_MODULE.setStartupDone();
+
+        setup_network(board->hasEthernet());''',
+    '''        // Keep the regulator management task stopped in safe mode:
+        // initBoard() leaves ASIC enable and LDO pins LOW.
+        if (!trialSafeMode) {
+            xTaskCreatePSRAM(POWER_MANAGEMENT_MODULE.taskWrapper, "power mangement", 8192, (void *) &POWER_MANAGEMENT_MODULE, 10, NULL);
+        }
+        SYSTEM_MODULE.setStartupDone();
+
+        setup_network(board->hasEthernet());
+        if (trialSafeMode) {
+            ESP_LOGE(TAG, "Trial lockout: REST server available for authenticated clearLockout; no ASIC init");
+            for (;;) vTaskDelay(pdMS_TO_TICKS(10000)); // never start mining in this boot
+        }''')
 
 SETTINGS = "main/http_server/v2/handler_v2_settings.cpp"
 replace_once(SETTINGS,
@@ -265,6 +294,8 @@ replace_once(SETTINGS,
         TrialGuard::Status state = TrialGuard::status();
         JsonObject trial = doc["tuningTrial"].to<JsonObject>();
         trial["active"] = state.active;
+        trial["lockout"] = state.lockout;
+        trial["manualRebootRequired"] = state.lockout;
         trial["remainingSeconds"] = state.remaining_seconds;
         trial["originalFrequency"] = state.original_frequency;
         trial["originalCoreVoltage"] = state.original_voltage;
@@ -309,6 +340,8 @@ replace_once(SETTINGS,
             ok = TrialGuard::commit(&failure);
         } else if (strcmp(action, "abort") == 0) {
             ok = TrialGuard::abort(&failure);
+        } else if (strcmp(action, "clearLockout") == 0) {
+            ok = TrialGuard::clearLockout(&failure);
         }
         if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, failure);
         return httpd_resp_send_chunk(req, NULL, 0);
