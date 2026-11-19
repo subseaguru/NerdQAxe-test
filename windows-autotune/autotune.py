@@ -399,7 +399,7 @@ const fh=obs.fans||{};
 document.getElementById('fanHealthState').textContent=fh.available?(fh.fan_channels||[]).map(f=>'Channel '+f.channel+': '+f.commanded_duty_pct+'% commanded; '+f.measured_rpm+' RPM; '+f.observation+(f.advisory_active?' (NO TACH ADVISORY)':'')).join('\n'):'No validated fan readings yet';
 const summary=obs.summaries||{};
 const metric=(row,key)=>row?.metrics?.[key]?.avg;
-const fmt=(v,n=2)=>typeof v==='number'?v.toFixed(n):'—';
+const fmt=(v,n=2)=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(n):'—';
 const display=(tag,rows)=>rows.slice(0,tag==='Hour'?6:7).map(r=>tag+' '+r.period_utc+' · '+r.samples+'/'+r.expected_minute_samples+' readings ('+r.sample_coverage_pct+'% estimated) · '+fmt(metric(r,'hashrate_10m_gh')/1000,3)+' TH/s · '+fmt(metric(r,'input_power_w'))+' W · '+fmt(metric(r,'efficiency_gh_per_w'))+' GH/W · '+fmt(metric(r,'asic_temp_c'))+'°C ASIC · +'+r.shares_accepted_delta+' accepted, +'+r.shares_rejected_delta+' rejected ('+r.share_delta_intervals+' comparable intervals)').join('\n');
 document.getElementById('rollupStatus').textContent=obs.summary_error||!summary.available?'Summaries unavailable or not yet initialized':(display('Hour',summary.hourly||[])+'\n\n'+display('Day',summary.daily||[]))||'Waiting for the first sample';
 }
