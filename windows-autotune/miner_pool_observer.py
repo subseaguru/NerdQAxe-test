@@ -177,6 +177,8 @@ class Correlator:
             self.fans.reset()
             try:
                 self.summaries.set_target(self.target)
+                if self.path and self.path.is_file():
+                    self.summaries.import_previous_minute_history(self.path)
                 self.summary_error=None
             except (OSError,ValueError,TypeError):
                 self.summary_error='Hourly/daily summary storage unavailable'
