@@ -170,5 +170,81 @@ class TestStratum(unittest.TestCase):
                 m.stop.set()
 
 
+class TestIntegratedPoolIncidents(unittest.TestCase):
+    def test_three_failures_and_two_successes_emit_one_event_each(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pool = dict(id="sim", name="Simulated Pool", host="example.invalid",
+                        port=3333, tls=False, coin="DGB", algorithm="SHA256d",
+                        payout="solo", username="SENSITIVE-USER", password="SENSITIVE-PASSWORD")
+            tcp_result = dict(id=pool["id"], name=pool["name"], host=pool["host"],
+                              port=pool["port"], tls=False, coin="DGB",
+                              algorithm="SHA256d", payout="solo",
+                              checked_at="2026-11-18T20:00:00+00:00",
+                              reachable=True, successes=3, attempts=3,
+                              latency_ms=15, dns_ok=True, error="")
+            events = []
+            with (patch.object(pool_monitor,"CONFIG_PATH",root/"pools.json"),
+                  patch.object(pool_monitor,"HISTORY_PATH",root/"tcp.csv"),
+                  patch.object(pool_monitor,"STRATUM_HISTORY_PATH",root/"stratum.csv"),
+                  patch.object(pool_monitor,"probe", return_value=tcp_result.copy()),
+                  patch.object(pool_monitor,"observe_stratum") as observer):
+                monitor = pool_monitor.Monitor(
+                    write_event=lambda level, message: events.append((level,message)))
+                monitor.set_config(dict(interval_hours=4,pools=[pool]))
+                failure = dict(subscribe_ok=False,stratum_status="transport_error",
+                               stratum_error="no connection",subscribe_ms=None)
+                success = dict(subscribe_ok=True,stratum_status="subscribed",
+                               stratum_error="",subscribe_ms=20)
+                observer.return_value = failure
+                for _ in range(4):
+                    monitor._scan()
+                self.assertEqual(monitor.public()["reliability"]["sim"]["state"],"degraded")
+                observer.return_value = success
+                monitor._scan()
+                self.assertEqual(monitor.public()["reliability"]["sim"]["state"],"degraded")
+                monitor._scan()
+                self.assertEqual(monitor.public()["reliability"]["sim"]["state"],"responsive")
+                alerts = [message for level,message in events if "advisory:" in message]
+                self.assertEqual(len(alerts),2)
+                self.assertIn("3 consecutive",alerts[0])
+                self.assertIn("2 consecutive",alerts[1])
+                self.assertNotIn("SENSITIVE-",str(events))
+                monitor.stop.set()
+
+    def test_observer_exception_is_inconclusive_not_outage(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pool = dict(id="sim", name="Simulated Pool", host="example.invalid",
+                        port=3333, tls=False, coin="DGB", algorithm="SHA256d",
+                        payout="solo", username="", password="")
+            tcp_result = dict(id=pool["id"], name=pool["name"], host=pool["host"],
+                              port=pool["port"], tls=False, coin="DGB",
+                              algorithm="SHA256d", payout="solo",
+                              checked_at="2026-11-18T20:00:00+00:00",
+                              reachable=True, successes=3, attempts=3,
+                              latency_ms=15, dns_ok=True, error="")
+            events = []
+            with (patch.object(pool_monitor,"CONFIG_PATH",root/"pools.json"),
+                  patch.object(pool_monitor,"HISTORY_PATH",root/"tcp.csv"),
+                  patch.object(pool_monitor,"STRATUM_HISTORY_PATH",root/"stratum.csv"),
+                  patch.object(pool_monitor,"probe", return_value=tcp_result.copy()),
+                  patch.object(pool_monitor,"observe_stratum") as observer):
+                monitor=pool_monitor.Monitor(
+                    write_event=lambda level,message:events.append((level,message)))
+                monitor.set_config(dict(interval_hours=4,pools=[pool]))
+                observer.return_value = dict(subscribe_ok=False,
+                    stratum_status="no_subscribe_reply",stratum_error="no reply")
+                monitor._scan()
+                monitor._scan()
+                observer.side_effect = RuntimeError("unexpected observer issue")
+                monitor._scan()
+                self.assertEqual(monitor.public()["reliability"]["sim"]["inconclusive"],1)
+                self.assertNotEqual(monitor.public()["reliability"]["sim"]["state"],"degraded")
+                self.assertTrue(any("observer exception" in message for _,message in events))
+                self.assertFalse(any("3 consecutive" in message for _,message in events))
+                monitor.stop.set()
+
+
 if __name__ == "__main__":
     unittest.main()
