@@ -1,0 +1,27 @@
+name: Windows pool Stratum observer tests
+
+on:
+  pull_request:
+    paths:
+      - "windows-autotune/**"
+      - ".github/workflows/windows-stratum-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Syntax check
+        working-directory: windows-autotune
+        run: python -m compileall -q .
+      - name: Offline controller and Stratum mock pool tests
+        working-directory: windows-autotune
+        run: python -m unittest -v test_controller.py test_stratum_probe.py
