@@ -63,9 +63,10 @@ class FanHealth:
         if not readings:
             self.available=False
             self.latest=[]
+            # Missing feedback is inconclusive; preserve a previously raised
+            # no-tach advisory rather than declaring a false recovery.
             self.streak.clear()
             self.recovered.clear()
-            self.advisories.clear()
             return events
         self.available=True
         present={r["channel"] for r in readings}
