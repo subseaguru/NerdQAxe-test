@@ -6,6 +6,7 @@ buckets, 180 days of daily buckets, two miner fingerprints and <=256 KiB.
 Partial buckets remain explicitly partial; missing minutes are not interpolated.
 """
 from datetime import datetime, timedelta, timezone
+import csv
 import hashlib
 import json
 import math
@@ -202,6 +203,53 @@ class BaselineSummaries:
                 self._data["targets"][self._current] = backup
                 raise
         return True
+
+    def import_previous_minute_history(self, filename):
+        """Seed a brand-new summary using the already retained minute CSV.
+
+        Import only the previous <=64 KiB window and only matching miner
+        entries. This is an in-place migration, not a new raw-data archive.
+        """
+        with self.lock:
+            if not self._current:
+                return 0
+            current=self._data["targets"].get(self._current)
+            if not current or current.get("last_minute"):
+                return 0
+        source=Path(filename)
+        if not source.is_file() or source.stat().st_size > 65536:
+            return 0
+        imported=0
+        numeric=set(METRICS)
+        integers={"delta_accepted","delta_rejected","incident_count"}
+        with source.open("r",encoding="utf-8",newline="") as stream:
+            rows=list(csv.DictReader(stream))
+        for entry in rows[-60:]:
+            if not isinstance(entry,dict) or not entry.get("checked_at"):
+                continue
+            try:
+                if _fingerprint(entry.get("miner")) != self._current:
+                    continue
+                row={"checked_at":entry["checked_at"]}
+                for key in numeric | integers:
+                    raw=entry.get(key)
+                    if raw in (None,""):
+                        continue
+                    value=float(raw)
+                    if not math.isfinite(value) or value < 0:
+                        continue
+                    if key in integers:
+                        if not value.is_integer():
+                            continue
+                        row[key]=int(value)
+                    else:
+                        row[key]=value
+                row["active_connected"]=str(entry.get("active_connected","")).lower()=="true"
+                if self.observe(row):
+                    imported+=1
+            except (ValueError,TypeError):
+                continue
+        return imported
 
     def public(self):
         with self.lock:
