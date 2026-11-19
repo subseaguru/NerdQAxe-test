@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 from stratum_probe import observe as observe_stratum
 from pool_reliability import Ledger, compare
+from data_retention import append_csv as save_bounded_sample
 
 DATA = Path(__file__).resolve().parent / 'data'
 DATA.mkdir(exist_ok=True)
@@ -207,19 +208,13 @@ class Monitor:
                             work_observation='not_proven')
                 r.update(sr)
                 results.append(r)
-                with HISTORY_PATH.open('a',newline='',encoding='utf-8') as f:
-                    cols=['checked_at','id','name','host','port','dns_ok','reachable','successes','attempts','latency_ms','coin','algorithm','payout','tls','error']
-                    w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
-                    if f.tell()==0:w.writeheader()
-                    w.writerow(r)
-                with STRATUM_HISTORY_PATH.open('a',newline='',encoding='utf-8') as f:
-                    cols=['checked_at','id','name','host','port','coin','algorithm','payout','tls',
-                          'stratum_version','subscribe_ok','stratum_status','subscribe_ms',
-                          'jobs_seen','first_job_ms','work_observation','authorization',
-                          'shares_submitted','stratum_error']
-                    w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
-                    if f.tell()==0:w.writeheader()
-                    w.writerow(r)
+                cols=['checked_at','id','name','host','port','dns_ok','reachable','successes','attempts','latency_ms','coin','algorithm','payout','tls','error']
+                save_bounded_sample(HISTORY_PATH,cols,r,limit=48)
+                cols=['checked_at','id','name','host','port','coin','algorithm','payout','tls',
+                      'stratum_version','subscribe_ok','stratum_status','subscribe_ms',
+                      'jobs_seen','first_job_ms','work_observation','authorization',
+                      'shares_submitted','stratum_error']
+                save_bounded_sample(STRATUM_HISTORY_PATH,cols,r,limit=48)
                 with self.lock:
                     transition=self.ledger.record(pool,r)
                 if transition:
