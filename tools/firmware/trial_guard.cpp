@@ -1,0 +1,327 @@
+#include "trial_guard.h"
+
+#include <string.h>
+#include "nvs.h"
+#include "nvs_config.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "boards/board.h"
+#include "system.h"
+#include "global_state.h"
+
+namespace TrialGuard {
+namespace {
+
+constexpr uint32_t MAGIC = 0x53514731u; // "SQG1"
+constexpr const char* NAMESPACE = "sq_trial_v1";
+constexpr const char* KEY = "pending";
+constexpr uint32_t MIN_TRIAL_SECS = 1200;
+constexpr uint32_t MAX_TRIAL_SECS = 3600;
+constexpr int64_t MIN_COMMIT_US = 15LL * 60LL * 1000000LL;
+// Conservative prototype rail; not permission to upgrade original 8A connector.
+// Uses the LOWER of the board's own rated maximum and this cap.
+constexpr float INPUT_LIMIT_AMPS = 7.8f;
+constexpr float MAX_ASIC_TEMP = 60.0f;
+constexpr float MAX_VR_TEMP = 65.0f;
+constexpr int64_t SENSOR_GRACE_US = 60LL * 1000000LL;
+
+struct Record {
+    uint32_t magic;
+    uint16_t old_freq;
+    uint16_t old_mv;
+    uint16_t new_freq;
+    uint16_t new_mv;
+    uint32_t check;
+};
+
+static const char *TAG = "sq_trial_guard";
+static SemaphoreHandle_t s_mutex = nullptr;
+static bool s_pending = false;
+static Record s_record = {};
+static int64_t s_started_us = 0;
+static int64_t s_deadline_us = 0;
+static bool s_watchdog_started = false;
+
+enum Reason : uint32_t {
+    NONE = 0, BOOT_RECOVERY = 1, EXPIRED = 2, CURRENT = 3,
+    TEMPERATURE = 4, BOARD_FAULT = 5, SENSOR_MISSING = 6,
+    OPERATOR_ABORT = 7
+};
+
+bool createMutex()
+{
+    if (!s_mutex) s_mutex = xSemaphoreCreateMutex(); // called at boot before tasks
+    return s_mutex != nullptr;
+}
+
+struct Guard {
+    bool owned;
+    Guard() : owned(s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(2000)) == pdTRUE) {}
+    ~Guard() { if (owned) xSemaphoreGive(s_mutex); }
+};
+
+uint32_t check(const Record& r)
+{
+    return MAGIC ^ ((uint32_t)r.old_freq << 16 | r.old_mv)
+                 ^ ((uint32_t)r.new_freq << 16 | r.new_mv) ^ 0xA39C72B1u;
+}
+
+bool valid(const Record& r)
+{
+    return r.magic == MAGIC && r.check == check(r) &&
+           r.old_freq >= 100 && r.old_mv >= 800 &&
+           r.new_freq >= 100 && r.new_mv >= 800 &&
+           r.new_freq <= r.old_freq && r.new_mv <= r.old_mv;
+}
+
+// Returns false on NVS error or corrupt record; missing key is not an error.
+bool readRecord(Record* r, bool* found)
+{
+    *found = false;
+    nvs_handle_t nvs;
+    esp_err_t e = nvs_open(NAMESPACE, NVS_READWRITE, &nvs);
+    if (e != ESP_OK) return false;
+    size_t size = sizeof(*r);
+    e = nvs_get_blob(nvs, KEY, r, &size);
+    nvs_close(nvs);
+    if (e == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (e != ESP_OK || size != sizeof(*r) || !valid(*r)) return false;
+    *found = true;
+    return true;
+}
+
+bool persistRecord(const Record& r)
+{
+    nvs_handle_t nvs;
+    esp_err_t e = nvs_open(NAMESPACE, NVS_READWRITE, &nvs);
+    if (e != ESP_OK) return false;
+    e = nvs_set_blob(nvs, KEY, &r, sizeof(r));
+    if (e == ESP_OK) e = nvs_commit(nvs);
+    nvs_close(nvs);
+    return e == ESP_OK;
+}
+
+// Persist the audit reason and number of rollbacks in the SAME transaction as
+// removal of the pending record. Do not write flash in the 1-second polling loop.
+bool clearRecord(Reason reason)
+{
+    nvs_handle_t nvs;
+    esp_err_t e = nvs_open(NAMESPACE, NVS_READWRITE, &nvs);
+    if (e != ESP_OK) return false;
+    if (reason != NONE) {
+        uint32_t count = 0;
+        nvs_get_u32(nvs, "rollbacks", &count);
+        e = nvs_set_u32(nvs, "rollbacks", count == UINT32_MAX ? count : count + 1);
+        if (e == ESP_OK) e = nvs_set_u32(nvs, "last_reason", reason);
+    }
+    if (e == ESP_OK) e = nvs_erase_key(nvs, KEY);
+    if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) e = nvs_commit(nvs);
+    nvs_close(nvs);
+    return e == ESP_OK;
+}
+
+void audit(uint32_t *count, uint32_t *last)
+{
+    *count = *last = 0;
+    nvs_handle_t nvs;
+    if (nvs_open(NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return;
+    nvs_get_u32(nvs, "rollbacks", count);
+    nvs_get_u32(nvs, "last_reason", last);
+    nvs_close(nvs);
+}
+
+bool restoreLocked(Reason reason)
+{
+    if (!s_pending) return true;
+    // If flash write fails, KEEP the pending record, so every reboot retries.
+    Config::setAsicFrequency(s_record.old_freq);
+    Config::setAsicVoltage(s_record.old_mv);
+    const bool durable = Config::flushForTrialGuardSync();
+    Board* board = SYSTEM_MODULE.getBoard();
+    if (board) board->loadSettings(); // PowerManagementTask applies the values
+    if (!durable || !clearRecord(reason)) {
+        ESP_LOGE(TAG, "Rollback NOT durably confirmed; pending marker retained");
+        return false;
+    }
+    ESP_LOGW(TAG, "Trial rolled back, reason=%u; restored %uMHz / %umV",
+             (unsigned)reason, (unsigned)s_record.old_freq, (unsigned)s_record.old_mv);
+    s_pending = false;
+    s_started_us = s_deadline_us = 0;
+    return true;
+}
+
+Reason evaluateFault()
+{
+    Board* board = SYSTEM_MODULE.getBoard();
+    if (!board || SYSTEM_MODULE.getBoardError() != Board::Error::NONE ||
+        POWER_MANAGEMENT_MODULE.isShutdown()) return BOARD_FAULT;
+
+    float current = POWER_MANAGEMENT_MODULE.getCurrent() / 1000.0f;
+    float max_current = board->getMaxCurrentA();
+    if (current > INPUT_LIMIT_AMPS || (max_current > 0 && current > max_current)) {
+        return CURRENT;
+    }
+
+    float chip = POWER_MANAGEMENT_MODULE.getChipTempMax();
+    float vr = POWER_MANAGEMENT_MODULE.getVRTemp();
+    if (chip >= MAX_ASIC_TEMP || vr >= MAX_VR_TEMP) return TEMPERATURE;
+    if (esp_timer_get_time() - s_started_us > SENSOR_GRACE_US &&
+        (current <= 0 || chip <= 0 || vr <= 0)) return SENSOR_MISSING;
+    return NONE;
+}
+
+void watchdogTask(void*)
+{
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        Guard g;
+        if (!g.owned || !s_pending) continue;
+        Reason fault = evaluateFault();
+        if (fault == NONE && esp_timer_get_time() >= s_deadline_us) fault = EXPIRED;
+        if (fault != NONE) {
+            ESP_LOGE(TAG, "Guard fault/timeout=%u; reverting experimental settings",
+                     (unsigned)fault);
+            if (!restoreLocked(fault)) {
+                // Never authorize a further trial while rollback is unconfirmed.
+                ESP_LOGE(TAG, "Recovery failed: do not attempt further tuning");
+            }
+        }
+    }
+}
+} // namespace
+
+bool recoverAtBoot()
+{
+    if (!createMutex()) return false;
+    Guard g;
+    if (!g.owned) return false;
+    Record record = {};
+    bool found = false;
+    if (!readRecord(&record, &found)) {
+        ESP_LOGE(TAG, "Corrupt or unreadable trial NVS: refusing ASIC startup");
+        return false;
+    }
+    if (!found) return true;
+    s_record = record;
+    s_pending = true;
+    ESP_LOGW(TAG, "Reboot during trial; restoring %uMHz / %umV BEFORE ASIC init",
+             (unsigned)record.old_freq, (unsigned)record.old_mv);
+    return restoreLocked(BOOT_RECOVERY);
+}
+
+bool startWatchdog()
+{
+    if (!createMutex()) return false;
+    Guard g;
+    if (!g.owned) return false;
+    if (s_watchdog_started) return true;
+    if (xTaskCreate(watchdogTask, "sq_trial_guard", 4096, nullptr, 5, nullptr) != pdPASS) {
+        return false;
+    }
+    s_watchdog_started = true;
+    return true;
+}
+
+bool active()
+{
+    if (!createMutex()) return false;
+    Guard g;
+    return g.owned && s_pending;
+}
+
+Status status()
+{
+    Status result = {};
+    if (!createMutex()) return result;
+    Guard g;
+    if (!g.owned) return result;
+    result.active = s_pending;
+    if (s_pending) {
+        int64_t remaining = s_deadline_us - esp_timer_get_time();
+        result.remaining_seconds = remaining > 0 ? static_cast<uint32_t>((remaining + 999999) / 1000000) : 0;
+        result.original_frequency = s_record.old_freq;
+        result.original_voltage = s_record.old_mv;
+        result.trial_frequency = s_record.new_freq;
+        result.trial_voltage = s_record.new_mv;
+    }
+    audit(&result.rollback_count, &result.last_reason);
+    return result;
+}
+
+bool begin(Board* board, uint16_t freq, uint16_t mv, uint32_t seconds, const char** error)
+{
+    if (!createMutex()) { *error = "Trial lock unavailable"; return false; }
+    Guard g;
+    if (!g.owned) { *error = "Trial busy"; return false; }
+    if (s_pending || !s_watchdog_started) { *error = "Trial busy or watchdog absent"; return false; }
+    if (!board || seconds < MIN_TRIAL_SECS || seconds > MAX_TRIAL_SECS) {
+        *error = "Expected initialized board and 20-60 min deadline"; return false;
+    }
+    const int old_freq = board->getAsicFrequency();
+    const int old_mv = board->getAsicVoltageMillis();
+    // Explicitly forbid overclocking or voltage increases in this first version.
+    if (freq < 500 || mv < 1120 || freq > old_freq || mv > old_mv ||
+        (freq == old_freq && mv == old_mv)) {
+        *error = "Only downward frequency/voltage trials are permitted"; return false;
+    }
+    if (POWER_MANAGEMENT_MODULE.isShutdown() ||
+        SYSTEM_MODULE.getBoardError() != Board::Error::NONE ||
+        evaluateFault() != NONE) {
+        *error = "Existing power, temperature, sensor or board fault"; return false;
+    }
+    Record rec = {MAGIC, (uint16_t)old_freq, (uint16_t)old_mv, freq, mv, 0};
+    rec.check = check(rec);
+    if (!persistRecord(rec)) {
+        *error = "Could not store durable rollback marker; settings unchanged"; return false;
+    }
+    s_record = rec;
+    s_pending = true;
+    s_started_us = esp_timer_get_time();
+    s_deadline_us = s_started_us + (int64_t)seconds * 1000000LL;
+    Config::setAsicFrequency(freq);
+    Config::setAsicVoltage(mv);
+    Config::flush(); // boot recovery always treats marker as authoritative
+    board->loadSettings();
+    ESP_LOGW(TAG, "Started guarded LOWER-ONLY trial %uMHz/%umV for %us",
+             (unsigned)freq, (unsigned)mv, (unsigned)seconds);
+    return true;
+}
+
+bool commit(const char** error)
+{
+    if (!createMutex()) { *error = "Trial lock unavailable"; return false; }
+    Guard g;
+    if (!g.owned || !s_pending) { *error = "No active trial"; return false; }
+    if (esp_timer_get_time() - s_started_us < MIN_COMMIT_US) {
+        *error = "Cannot commit before 15 minutes of supervised stability"; return false;
+    }
+    if (esp_timer_get_time() >= s_deadline_us || evaluateFault() != NONE) {
+        restoreLocked(EXPIRED);
+        *error = "Unsafe or expired trial; rollback requested"; return false;
+    }
+    if (!Config::flushForTrialGuardSync() || !clearRecord(NONE)) {
+        *error = "Could not durably commit trial; recovery marker retained"; return false;
+    }
+    ESP_LOGI(TAG, "Explicitly confirmed tuning trial %uMHz/%umV",
+             (unsigned)s_record.new_freq, (unsigned)s_record.new_mv);
+    s_pending = false;
+    s_started_us = s_deadline_us = 0;
+    return true;
+}
+
+bool abort(const char** error)
+{
+    if (!createMutex()) { *error = "Trial lock unavailable"; return false; }
+    Guard g;
+    if (!g.owned || !s_pending) { *error = "No active trial"; return false; }
+    if (!restoreLocked(OPERATOR_ABORT)) {
+        *error = "Rollback not durably confirmed; retry or reboot to recover"; return false;
+    }
+    return true;
+}
+
+} // namespace TrialGuard
