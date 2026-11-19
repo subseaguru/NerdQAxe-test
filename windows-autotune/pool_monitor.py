@@ -13,11 +13,14 @@ import statistics
 import threading
 import time
 from urllib.parse import urlsplit
+from stratum_probe import observe as observe_stratum
+from pool_reliability import Ledger, compare
 
 DATA = Path(__file__).resolve().parent / 'data'
 DATA.mkdir(exist_ok=True)
 CONFIG_PATH = DATA / 'pools.json'
 HISTORY_PATH = DATA / 'pool_checks.csv'
+STRATUM_HISTORY_PATH = DATA / 'stratum_checks.csv'
 
 DEFAULT = {
     'interval_hours': 4,
@@ -100,6 +103,7 @@ class Monitor:
         self.lock=threading.RLock()
         self.write_event=write_event
         self.config=self._load()
+        self.ledger=Ledger(STRATUM_HISTORY_PATH, self.config['pools'])
         self.results=[]
         self.last_scan=None
         self.running=False
@@ -127,20 +131,14 @@ class Monitor:
         with self.lock:
             cfg=dict(self.config)
             cfg['pools']=[{k:v for k,v in p.items() if k!='password'}|{'has_password':bool(p['password'])} for p in self.config['pools']]
+            reliability={p['id']:self.ledger.report(p) for p in self.config['pools']}
             return {'config':cfg,'results':list(self.results),'last_scan':self.last_scan,'running':self.running,
-                    'recommendation':self._recommendation()}
+                    'reliability':reliability, 'recommendation':self._recommendation()}
 
     def _recommendation(self):
-        candidates=[r for r in self.results if r['reachable']]
-        # ONLY compare equivalent coins, algorithm, payout and transport; not profitability.
-        by_type={}
-        for r in candidates:
-            key=(r['coin'],r['algorithm'],r['payout'],r['tls'])
-            by_type.setdefault(key,[]).append(r)
-        return [dict(coin=k[0],algorithm=k[1],payout=k[2],tls=k[3],
-                     fastest=min(v,key=lambda x:x['latency_ms']),
-                     caveat='Fastest reachable endpoint from Windows PC, not proven best miner profit or pool health')
-                for k,v in by_type.items()]
+        # Require repeated eligible observations; never rank a one-off TCP/Stratum
+        # connection as evidence of a good pool. Comparisons are read-only.
+        return compare(self.config['pools'], self.ledger)
 
     def set_config(self, cfg):
         with self.lock:
@@ -159,6 +157,7 @@ class Monitor:
             if len({x['id'] for x in clean})!=len(clean): raise ValueError('Duplicate pool ID')
             self.config={'interval_hours':hours,'pools':clean}
             self._save()
+            self.ledger.reset_profiles(clean)
         self.write_event('info','Pool profiles updated; automatic switching remains disabled')
 
     def get_profile(self, profile_id):
@@ -185,17 +184,58 @@ class Monitor:
             for pool in pools:
                 if self.stop.is_set(): break
                 r=probe(pool)
+                # Separate one bounded Stratum subscription from the TCP checks.
+                # No mining.authorize or mining.submit (even if credentials exist).
+                if r['successes'] > 0:
+                    try:
+                        sr=observe_stratum(pool, timeout=3.0, observe_seconds=1.0)
+                    except Exception as exc:
+                        # An exception inside our observer is NOT evidence that
+                        # a remote pool is down. Keep the sample inconclusive.
+                        sr=dict(subscribe_ok=False, stratum_status='observer_error',
+                                stratum_error='Local observer error',
+                                subscribe_ms=None, jobs_seen=0, first_job_ms=None,
+                                authorization='not_attempted', shares_submitted=0,
+                                work_observation='not_proven')
+                        self.write_event('error',
+                            f"Stratum observer exception for profile {pool['id']}: {type(exc).__name__}")
+                else:
+                    sr=dict(subscribe_ok=False, stratum_status='unreachable',
+                            stratum_error='DNS/TCP precheck did not succeed',
+                            subscribe_ms=None, jobs_seen=0, first_job_ms=None,
+                            authorization='not_attempted', shares_submitted=0,
+                            work_observation='not_proven')
+                r.update(sr)
                 results.append(r)
                 with HISTORY_PATH.open('a',newline='',encoding='utf-8') as f:
                     cols=['checked_at','id','name','host','port','dns_ok','reachable','successes','attempts','latency_ms','coin','algorithm','payout','tls','error']
                     w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
                     if f.tell()==0:w.writeheader()
                     w.writerow(r)
+                with STRATUM_HISTORY_PATH.open('a',newline='',encoding='utf-8') as f:
+                    cols=['checked_at','id','name','host','port','coin','algorithm','payout','tls',
+                          'stratum_version','subscribe_ok','stratum_status','subscribe_ms',
+                          'jobs_seen','first_job_ms','work_observation','authorization',
+                          'shares_submitted','stratum_error']
+                    w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
+                    if f.tell()==0:w.writeheader()
+                    w.writerow(r)
+                with self.lock:
+                    transition=self.ledger.record(pool,r)
+                if transition:
+                    if transition['kind']=='degraded':
+                        self.write_event('warning',
+                            f"Pool {pool['name']} advisory: 3 consecutive Stratum probe failures; "
+                            "the Windows endpoint may be degraded. No pool switch made.")
+                    else:
+                        self.write_event('info',
+                            f"Pool {pool['name']} advisory: 2 consecutive successful Stratum subscriptions "
+                            "after an earlier degraded state. No pool switch made.")
             with self.lock:
                 self.results=results
                 self.last_scan=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
                 self._save()
-            self.write_event('info',f'Pool checks completed: {sum(r["reachable"] for r in results)}/{len(results)} reachable. No pool settings changed.')
+            self.write_event('info',f'Pool checks completed: {sum(r["reachable"] for r in results)}/{len(results)} TCP reachable, {sum(r.get("subscribe_ok",False) for r in results)}/{len(results)} Stratum subscribed. No pool settings changed.')
         except Exception as e:
             self.write_event('error',f'Pool monitor error: {e}')
         finally:
