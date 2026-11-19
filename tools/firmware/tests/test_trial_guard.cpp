@@ -69,6 +69,10 @@ bool commitTrial() {
     const char* why = nullptr;
     return TrialGuard::commit(&why);
 }
+bool clearLockout() {
+    const char* why = nullptr;
+    return TrialGuard::clearLockout(&why);
+}
 bool hasPendingMarker() {
     return flash.count("sq_trial_v1/pending") != 0;
 }
@@ -83,12 +87,22 @@ bool powerCycle() {
     current_freq = stored_freq;
     current_mv = stored_mv;
     TrialGuard::resetForHostTest();
+    POWER_MANAGEMENT_MODULE = FakePower{}; // MCU reboot resets RAM and power manager
     bool ok = TrialGuard::recoverAtBoot();
     if (!ok) return false;
     board = Board{};
     SYSTEM_MODULE.board = &board;
     board.loadSettings();
     return TrialGuard::startWatchdog();
+}
+void acknowledgeAndReboot() {
+    require(!powerCycle(), "interrupted trial must block ASIC boot");
+    require(TrialGuard::status().lockout, "boot lockout absent");
+    require(hasPendingMarker(), "durable recovery marker lost");
+    require(clearLockout(), "operator recovery acknowledgement failed");
+    require(TrialGuard::status().lockout, "ack unexpectedly enabled ASICs");
+    require(!hasPendingMarker(), "marker still present after acknowledgement");
+    require(powerCycle(), "operator-authorized restart failed");
 }
 void run(const char* name, void(*test)()) {
     reset();
@@ -176,20 +190,19 @@ int main() {
             require(!hasPendingMarker(), "undurable marker unexpectedly visible");
             require(board.freq == 600 && board.voltage == 1150, "settings changed on failed backup");
         });
-        run("power cut before async config flush restores original", [] {
+        run("power cut before async flush enters safe boot until acknowledgement", [] {
             require(begin(), "trial start");
             require(hasPendingMarker(), "backup marker missing");
             require(board.freq == 550 && board.voltage == 1140, "trial not applied");
-            require(powerCycle(), "recovery failed");
-            require(!hasPendingMarker(), "marker not cleared");
-            require(board.freq == 600 && board.voltage == 1150, "wrong recovered profile");
+            acknowledgeAndReboot();
+            require(board.freq == 600 && board.voltage == 1150, "original not restored");
         });
-        run("power cut after candidate persisted restores original", [] {
+        run("power cut after candidate persisted requires manual safe-mode recovery", [] {
             require(begin(), "trial start");
             simulateAsyncConfigFlush();
             require(stored_freq == 550, "candidate not persisted");
-            require(powerCycle(), "recovery failed");
-            require(board.freq == 600 && board.voltage == 1150, "trial survived reboot");
+            acknowledgeAndReboot();
+            require(board.freq == 600 && board.voltage == 1150, "candidate survived recovery");
             require(stored_freq == 600 && stored_mv == 1150, "rollback not durable");
         });
         run("expired trial rolls back without Windows heartbeat", [] {
@@ -200,23 +213,30 @@ int main() {
             require(board.freq == 600, "frequency not rolled back");
             require(TrialGuard::status().rollback_count == 1, "missing audit");
         });
-        run("overcurrent triggers rollback", [] {
+        run("overcurrent latches ASICs OFF without increasing frequency", [] {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.milliamp = 7900;
             TrialGuard::tickForHostTest();
-            require(!TrialGuard::active() && board.freq == 600, "overcurrent not rolled back");
+            require(POWER_MANAGEMENT_MODULE.shutdown, "ASIC shutdown not requested");
+            require(TrialGuard::active() && TrialGuard::status().lockout, "lockout missing");
+            require(board.freq == 550 && board.voltage == 1140, "unsafe higher-power rollback");
+            require(hasPendingMarker(), "durable interlock missing");
+            require(!abortTrial() && !commitTrial(), "operator bypassed active fault lockout");
         });
-        run("thermal fault triggers rollback", [] {
+        run("VR thermal fault stops ASICs and retains backup marker", [] {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.vr_temp = 70;
             TrialGuard::tickForHostTest();
-            require(!TrialGuard::active(), "thermal fault ignored");
+            require(POWER_MANAGEMENT_MODULE.shutdown, "VR thermal shutdown missing");
+            require(board.voltage == 1140 && TrialGuard::status().lockout, "thermal fault restored higher voltage");
+            require(hasPendingMarker(), "backup lost after thermal fault");
         });
-        run("NaN sensor is treated as missing", [] {
+        run("NaN sensor causes latched safe shutdown", [] {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.chip_temp = std::numeric_limits<float>::quiet_NaN();
             TrialGuard::tickForHostTest();
-            require(!TrialGuard::active(), "NaN accepted");
+            require(POWER_MANAGEMENT_MODULE.shutdown && TrialGuard::status().lockout, "NaN allowed mining");
+            require(board.freq == 550, "invalid sensor restored higher frequency");
         });
         run("failed rollback flush preserves marker", [] {
             require(begin(), "trial start");
@@ -227,8 +247,10 @@ int main() {
             require(TrialGuard::active(), "trial deemed safe after failed flush");
             require(!powerCycle(), "boot succeeded with undurable restore");
             require(hasPendingMarker(), "marker lost on failed boot recovery");
+            require(!clearLockout(), "recovery accepted while config NVS write failed");
             fail_config_flush = false;
-            require(powerCycle(), "second boot recovery failed");
+            require(clearLockout(), "explicit recovery acknowledgement failed");
+            require(powerCycle(), "reboot failed after recovery");
             require(!hasPendingMarker() && board.freq == 600, "eventual recovery incorrect");
         });
         run("rollback marker erase fails, next reboot retries", [] {
@@ -238,7 +260,7 @@ int main() {
             TrialGuard::tickForHostTest();
             require(hasPendingMarker(), "marker erased despite failed commit");
             fail_nvs_commit = false;
-            require(powerCycle(), "boot retry failed");
+            acknowledgeAndReboot();
             require(!hasPendingMarker() && board.voltage == 1150, "reboot restore incorrect");
         });
         run("unsupported or upward settings cannot begin a trial", [] {
@@ -270,6 +292,38 @@ int main() {
             flash.at("sq_trial_v1/pending")[0] ^= 0xff;
             require(!powerCycle(), "corrupt marker allowed boot");
             require(hasPendingMarker(), "corrupt record was erased");
+        });
+        run("manual recovery cannot be invoked without a lockout", [] {
+            require(!clearLockout(), "clearLockout succeeded without interrupted trial");
+        });
+        run("critical fault survives reboot as safe-mode lockout", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.vr_temp = 71;
+            TrialGuard::tickForHostTest();
+            require(POWER_MANAGEMENT_MODULE.shutdown, "fault never shut down ASICs");
+            require(!powerCycle(), "reboot unexpectedly restarted mining");
+            require(TrialGuard::status().lockout && hasPendingMarker(), "reboot did not retain interlock");
+            require(clearLockout(), "explicit operator release failed");
+            require(powerCycle(), "authorized restart failed");
+            require(board.freq == 600, "wrong baseline after authorized release");
+        });
+        run("critical fault audit NVS failure still blocks reboot", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.milliamp = 8100;
+            fail_nvs_commit = true;
+            TrialGuard::tickForHostTest();
+            require(POWER_MANAGEMENT_MODULE.shutdown, "flash failure prevented shutdown");
+            require(hasPendingMarker(), "NVS pending marker unexpectedly lost");
+            fail_nvs_commit = false;
+            require(!powerCycle(), "audit failure permitted unsafe boot");
+        });
+        run("operator abort under active fault latches ASICs off", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.vr_temp = 75;
+            require(!abortTrial(), "abort accepted while dangerously hot");
+            require(POWER_MANAGEMENT_MODULE.shutdown && TrialGuard::status().lockout,
+                    "abort did not initiate safe shutdown");
+            require(board.freq == 550 && board.voltage == 1140, "abort restored higher-power profile");
         });
         run("lock unavailability denies settings mutations", [] {
             require(begin(), "trial start");
