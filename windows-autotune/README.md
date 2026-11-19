@@ -160,3 +160,107 @@ No pool switching or autonomous action has been added.
 Run `python -m unittest -v test_controller.py test_stratum_probe.py test_pool_reliability.py`
 from the `windows-autotune/` directory. Tests use a loopback fake Stratum
 server; they never contact a real mining pool.
+
+
+## Miner-side pool/share evidence correlation (experimental)
+
+After the operator presses **Connect & Inspect** in the existing Windows
+controller, a read-only watcher queries the miner's
+`GET /api/v2/dashboard` at most once each 60 seconds. The dashboard also
+provides a manual **Read miner pool state now** button. Sampling pauses
+during an active Windows tuning sweep. No tuning or pool settings are
+modified by the watcher.
+
+These values are directly supported by the pinned NerdOS firmware
+`shufps/ESP-Miner-NerdQAxePlus` at commit
+`3f738849c55029351d863a1f4b8fd407001e9ace`:
+
+- `main/http_server/v2/handler_v2_dashboard.cpp`: system uptime, shutdown,
+  board errors; `performance.hashRate1m` and global accepted/rejected share
+  counters; `stratum.pools[]` with pool host/port, `active`, `connected`.
+- `main/stratum/stratum_manager_fallback.cpp`: **fallback-mode
+  accepted/rejected counters are shared across pools**, and appear on the
+  active row. These must not be treated as independent pool accounting.
+- `main/stratum/stratum_manager_dual_pool.cpp`: dual-pool operation can
+  report **two simultaneously active connections**.
+
+### What the correlated evidence means
+
+- The monitor identifies active, connected miner-side pool endpoints and
+  may join them with **exact** matching host/port entries in the Windows
+  Stratum observer's most recent scan (maximum eight-hour age).
+- **Three consecutive disconnected active-pool samples** (after ten minutes
+  of miner uptime) generate a *miner-side disconnect* advisory.
+- **Three consecutive low one-minute hashrate samples**, only while a pool
+  is connected, generate a *hash-stalled* advisory.
+- If the exact same **single active, connected endpoint** is observed across
+  samples, with unchanged uptime and monotonically increasing GLOBAL share
+  counters, the observer can show **global share deltas**. These are
+  *not* credited to that specific pool for accounting purposes.
+- A rejected-share spike advisory requires **at least five submissions,
+  at least three rejected, and at least 30% rejected in two consecutive
+  qualifying observation windows**. Sparse solo-mining shares cannot
+  establish a rejection rate.
+- Pool switching, dual-pool activity, miner reboot, counter resets and gaps
+  longer than five minutes all invalidate per-interval share comparisons.
+- Two subsequent healthy readings clear a previously confirmed advisory.
+- Failed miner API reads generate an *unavailable telemetry* advisory after
+  three attempts; an unavailable Windows endpoint does **not** prove a remote
+  pool outage. A successfully connected miner can coexist with a failed
+  Windows Stratum probe because the network paths are different.
+
+The panel exposes recent evidence and incident statuses, **not an
+automatic switching policy**. It deliberately does not infer:
+pool payout reliability; the number of valid blocks; whether an ASIC's
+hashrate comes from accepted shares; exact work-delivery freshness; or
+comparative profitability. Miner-side `stratum.pools.user` may contain the
+reward wallet and **is never copied** into the observer's public state,
+event history, or CSV.
+
+The host-local `data/miner_pool_checks.csv` contains only selected
+noncredential telemetry and is included in the redacted diagnostics ZIP.
+A change of miner clears in-memory baselines. This is observation software,
+not a substitute for firmware-resident thermal/current shutdown.
+
+### Verified source references (external)
+
+- [NerdOS v2 dashboard](https://github.com/shufps/ESP-Miner-NerdQAxePlus/blob/3f738849c55029351d863a1f4b8fd407001e9ace/main/http_server/v2/handler_v2_dashboard.cpp)
+- [NerdOS fallback pool counters](https://github.com/shufps/ESP-Miner-NerdQAxePlus/blob/3f738849c55029351d863a1f4b8fd407001e9ace/main/stratum/stratum_manager_fallback.cpp)
+- [NerdOS dual-pool metrics](https://github.com/shufps/ESP-Miner-NerdQAxePlus/blob/3f738849c55029351d863a1f4b8fd407001e9ace/main/stratum/stratum_manager_dual_pool.cpp)
+- [AxeForge work-idle monitoring](https://github.com/IsSasoriDev/AxeForge/blob/main/main/stratum/pools.cpp)
+- [Bitaxe Baller dashboard](https://github.com/465media/bitaxe-baller)
+- [Miner Control incident history](https://github.com/KBTechAndCrypto/miner-control/blob/main/app/pool.js)
+
+### Validation
+
+Run:
+`python -m unittest -v test_controller.py test_stratum_probe.py
+test_pool_reliability.py test_miner_pool_observer.py`
+from `windows-autotune/`. These tests use simulated miner dashboards
+and mock Stratum pools; they do not authenticate, mine, or submit shares.
+
+
+### Fan command / tach feedback (read-only)
+
+Pinned NerdOS exposes `thermal.fans[].speed` as the PWM **commanded
+percentage** and `thermal.fans[].rpm` as the measured tachometer speed.
+The board source labels channel 0 **M2 (ASIC fan)** and channel 1
+**M1 (VR fan)**. Neither field proves voltage at the header.
+
+Example from the operator's November 19 log: channel 0 reports approximately
+1,700–1,800 RPM, while channel 1 reports 0 RPM at 84–93% command. This
+**does not by itself prove a failed second fan**; there may be no fan
+connected to that header.
+
+The observer learns fan presence **only after a channel reports valid
+tachometer RPM** (at least 200). A previously observed running fan that
+falls below 200 RPM with at least a 35% command for three successive
+readings produces one no-tach advisory, clearing after two good readings.
+An always-silent channel is shown as *presence unverified*, not *failed*.
+Missing telemetry is not interpreted as recovery. A change of miner resets
+the learned channel assignments.
+
+Limitation: a physically connected fan whose tach signal has **never**
+been reported cannot be distinguished from an empty header automatically.
+Actual header voltage needs physical measurement or dedicated electrical
+sensing; no software-only PWM/RPM observation verifies it.
