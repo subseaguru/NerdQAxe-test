@@ -55,3 +55,31 @@ Follow with explicit `{"trialAction":"abort"}` to restore, or `{"trialAction":"c
 - [ ] Explicit operator acceptance before installing anything on production miner.
 
 **Known limitations:** This prototype does not implement signed host heartbeats, advanced Stratum health diagnosis, on-miner rich incident history, per-chip rollback, or autonomous recovery from a latched electrical/thermal hardware fault. Firmware failure or corrupted trial NVS may require USB recovery; it has NOT been tested for graceful remote recovery. Any trial must be directly supervised until those cases have been validated.
+
+
+## Native fault-injection CI result
+
+- **16/16 deterministic native C++ tests passed** in GitHub Actions:
+  https://github.com/subseaguru/NerdQAxe-test/actions/runs/44431987383
+- Test source: `tools/firmware/tests/test_trial_guard.cpp`. It compiles
+  the actual `tools/firmware/trial_guard.cpp` against an in-memory
+  ESP-IDF shim. No hardware, flash chip or miner are connected.
+- Covered: clean boot; failed record commit; power cut before and after an
+  asynchronous config flush; timeout; overcurrent; thermal fault; missing
+  sensor; failed restoration and failed marker removal; invalid settings;
+  commit hold-time; operator abort; corrupted marker; unavailable mutex;
+  and read-only status during a trial.
+
+**Release-blocking design issue:**
+https://github.com/subseaguru/NerdQAxe-test/issues/3
+
+A critical thermal/current fault currently restores the previously saved
+profile, which could use **more** frequency/voltage than the experimental
+profile. That may increase power under an already unsafe condition. The
+recovery logic needs a distinct *safe-off / latched fault* path before this
+can be treated as a safety system. Build and host-test success do not
+close this blocker.
+
+These simulated tests do not cover actual ESP32 power interruption during
+an NVS commit, regulator dynamics, connector heating, flash wear, or
+on-device hardware recoverability.
