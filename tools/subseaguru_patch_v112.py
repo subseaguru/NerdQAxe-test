@@ -323,6 +323,13 @@ replace_once(SETTINGS,
         return err;
     }
 
+    // If OTP is configured in NVS but initialization has not completed,
+    // reject settings writes rather than trusting an uninitialized OTP object.
+    if (Config::isOTPEnabled() && !otp.isEnabled()) {
+        return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED,
+                                   "OTP is configured but not initialized");
+    }
+
     // New opt-in supervised trial flow, authenticated by the ORIGINAL
     // local-network permission and OTP checks at the top of this handler.
     if (doc["trialAction"].is<const char*>()) {
