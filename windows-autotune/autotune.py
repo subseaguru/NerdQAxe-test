@@ -7,6 +7,8 @@ import http.client
 import json
 import math
 import os
+import sys
+import webbrowser
 from pathlib import Path
 import secrets
 import statistics
@@ -18,9 +20,11 @@ from pool_monitor import Monitor
 from miner_pool_observer import Correlator
 from data_retention import append_csv as save_bounded_sample, append_event as save_bounded_event
 from log_export import build_archive
+from storage_paths import data_dir
 
-DATA = Path(__file__).resolve().parent / 'data'
-DATA.mkdir(exist_ok=True)
+DATA = data_dir()
+# All packaged builds are irrevocably read-only with respect to miner HTTP.
+MONITOR_ONLY = bool(getattr(sys, 'frozen', False))
 STATE_FILE = DATA / 'session.json'
 RESULT_FILE = DATA / 'results.csv'
 EVENT_FILE = DATA / 'events.jsonl'
@@ -70,6 +74,8 @@ def as_host(raw):
 
 
 def api(method, path, payload=None, otp=None, timeout=8):
+    if MONITOR_ONLY and method.upper() != 'GET':
+        raise PermissionError('Packaged monitor blocks miner-setting writes')
     host, port = as_host(STATE['miner'])
     c = http.client.HTTPConnection(host, port, timeout=timeout)
     headers = {'Accept': 'application/json', 'Connection': 'close'}
@@ -160,6 +166,8 @@ def safety(x, limits, previous=None):
 
 
 def patch(freq, volt, otp=None):
+    if MONITOR_ONLY:
+        raise PermissionError('Read-only monitor cannot change frequency or voltage')
     api('PATCH', '/api/v2/settings', {'frequency': int(freq), 'coreVoltage': int(volt)}, otp=otp)
     time.sleep(2)
     s = setting_snapshot()
@@ -341,7 +349,7 @@ button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{paddi
 </style></head><body><h1>NERDQAXE++ <span style="color:#69aefc">AUTOTUNE</span></h1><p class="muted">Local controller · No cloud connection · Changes are applied through official NerdOS v1.1.2 APIs</p>
 <div class="panel"><div class="line"><label>Miner IP <input id="miner" value="192.168.1.171"></label><button onclick="connectMiner()">Connect & Inspect</button><span id="status">Idle</span></div><p class="muted" id="baseline"></p></div>
 <div class="grid"><div class="panel"><div class="muted">10m hashrate</div><div class="value" id="hash">—</div></div><div class="panel"><div class="muted">Power</div><div class="value" id="power">—</div></div><div class="panel"><div class="muted">ASIC temperature</div><div class="value" id="temp">—</div></div><div class="panel"><div class="muted">Share acceptance</div><div class="value" id="shares">—</div></div></div>
-<div class="panel"><h2>Automatic conservative sweep</h2><p class="warning">Safety policy: only test frequency and voltage at or BELOW their current levels. This optimizes efficiency at reduced settings; it is not an overclocking tool. Do not run unattended during initial hardware validation. Firmware-side autonomous rollback is NOT installed.</p>
+<div class="panel" id="tuningPanel"><h2>Automatic conservative sweep</h2><p class="warning">Safety policy: only test frequency and voltage at or BELOW their current levels. This optimizes efficiency at reduced settings; it is not an overclocking tool. Do not run unattended during initial hardware validation. Firmware-side autonomous rollback is NOT installed.</p>
 <div class="grid"><div><label>Goal</label><select id="mode"><option value="efficiency">Best efficiency (GH/W)</option><option value="hashrate">Highest hashrate within current cap</option></select></div><div><label>Warm-up per candidate (minutes)</label><input type="number" id="warmup" min="10" max="60" value="12"></div><div><label>Measure per candidate (minutes)</label><input type="number" id="dwell" min="15" max="120" value="20"></div><div><label>Maximum power (W)</label><input type="number" id="watts" min="50" max="150" value="105"></div><div><label>ASIC cutoff (°C)</label><input type="number" id="asictemp" min="45" max="70" value="60"></div><div><label>Voltage-regulator cutoff (°C)</label><input type="number" id="vrtemp" min="45" max="85" value="75"></div></div>
 <p><label><input id="confirm" type="checkbox" style="width:auto"> I understand tuning changes miner settings and that this Windows computer must stay on.</label></p>
 <div class="line"><button onclick="start()">Start controlled sweep</button><button class="danger" onclick="stop()">STOP / Restore original</button><button class="secondary" onclick="refresh()">Refresh</button></div><p class="muted">Results and log events are saved in this program's <code>data/</code> folder. Pool profile credentials, if entered, are stored locally in data/pools.json. The passive Stratum observer does not transmit them.</p></div>
@@ -403,7 +411,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/':
-            b=PAGE.replace('window.autotuneToken}', f'window.autotuneToken}}').encode('utf-8')
+            page = PAGE
+            if MONITOR_ONLY:
+                page = page.replace('id="tuningPanel"', 'id="tuningPanel" style="display:none"')
+                page = page.replace('Local controller · No cloud connection · Changes are applied through official NerdOS v1.1.2 APIs',
+                                    'READ-ONLY Windows monitoring release · miner settings cannot be changed')
+                page = page.replace('NERDQAXE++ <span style="color:#69aefc">AUTOTUNE</span>',
+                                    'NERDQAXE++ <span style="color:#69aefc">MONITOR</span>')
+            b=page.replace('window.autotuneToken}', f'window.autotuneToken}}').encode('utf-8')
             # Per-process token placed in page, not persisted in files.
             b=b.replace(b'<script>\nasync function request',f'<script>\nwindow.autotuneToken={json.dumps(TOKEN)};\nasync function request'.encode())
             self.send_response(200)
@@ -432,6 +447,7 @@ class Handler(BaseHTTPRequestHandler):
                 state=STATE.copy()
             state['pool_monitor']=POOL_MONITOR.public() if POOL_MONITOR else None
             state['miner_pool_observer']=MINER_POOL_OBSERVER.snapshot() if MINER_POOL_OBSERVER else None
+            state['monitor_only']=MONITOR_ONLY
             self.send_json(state)
         else:
             self.send_json({'error':'Not found'},404)
@@ -462,6 +478,8 @@ class Handler(BaseHTTPRequestHandler):
                 event('info',f'Connected to {host}: {s["frequency"]} MHz / {s["coreVoltage"]} mV, {x["asics"]} chips')
                 return self.send_json({'frequency':s['frequency'],'coreVoltage':s['coreVoltage']})
             if self.path == '/action/start':
+                if MONITOR_ONLY:
+                    return self.send_json({'error':'Read-only release: tuning disabled'},403)
                 if THREAD and THREAD.is_alive():
                     raise ValueError('A tuning run is already active')
                 if not data.get('confirmed') or data.get('mode') not in ('efficiency','hashrate'):
@@ -486,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
                     is_tuning=lambda:THREAD is not None and THREAD.is_alive())
                 return self.send_json({'started':ok})
             if self.path == '/action/stop':
+                if MONITOR_ONLY:
+                    return self.send_json({'error':'Read-only release: no tuning is running'},403)
                 STOP.set();event('warning','STOP requested; restore will occur when worker reads flag')
                 return self.send_json({'stopping':True})
             raise ValueError('Unknown action')
@@ -498,7 +518,11 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--miner',default=DEFAULT_MINER)
     p.add_argument('--port',default=8765,type=int)
+    p.add_argument('--monitor-only',action='store_true',help='Disable miner writes in source mode')
+    p.add_argument('--no-browser',action='store_true',help='Do not launch default browser')
     args=p.parse_args()
+    global MONITOR_ONLY
+    MONITOR_ONLY = MONITOR_ONLY or args.monitor_only
     with LOCK:
         if STATE_FILE.exists():
             try:
@@ -528,7 +552,13 @@ def main():
         daemon=True,name='miner-pool-readonly-observer')
     MINER_POOL_THREAD.start()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
-    print('NerdQAxe++ AutoTune:',f'http://127.0.0.1:{args.port}')
+    address=f'http://127.0.0.1:{server.server_address[1]}'
+    print('NerdQAxe++ Monitor:' if MONITOR_ONLY else 'NerdQAxe++ AutoTune:', address, flush=True)
+    if MONITOR_ONLY:
+        print('READ ONLY: frequency, voltage and miner pool settings cannot be changed.', flush=True)
+    if not args.no_browser:
+        threading.Thread(target=lambda: webbrowser.open(address),
+                         name='open-dashboard-browser',daemon=True).start()
     print('Local only. Close browser does not stop tuning; keep this console and PC running.')
     print('If script/PC is killed mid-tune, firmware has no autonomous revert. Verify settings.')
     try:
