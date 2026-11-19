@@ -11,6 +11,7 @@ namespace TrialGuard {
 
 struct Status {
     bool active;
+    bool lockout; // ASIC power must remain off pending explicit recovery
     uint32_t remaining_seconds;
     uint16_t original_frequency;
     uint16_t original_voltage;
@@ -21,8 +22,8 @@ struct Status {
 };
 
 // Must run after Config::migrate_config() and BEFORE board->loadSettings().
-// If a pending trial exists, restore known-good settings before ASIC startup.
-// False means recovery could not be guaranteed; do not start ASIC mining.
+// If an interrupted trial is found, preserve its NVS marker and block mining.
+// False means safe-mode boot: bring up network/API only, never initialize ASICs.
 bool recoverAtBoot();
 
 // Start once, after BOARD has been initialized and before accepting API trials.
@@ -39,8 +40,12 @@ bool begin(Board* board, uint16_t frequency, uint16_t voltage,
 // Operator explicitly commits after at least 15 min of stable runtime.
 bool commit(const char** reason);
 
-// Operator cancellation and watchdog fault both restore original settings.
+// Operator abort restores only during a healthy unlatched trial.
+// Critical faults latch ASICs OFF, and interrupted boots require acknowledgement.
 bool abort(const char** reason);
+// Authenticated acknowledgement; persists original profile, never starts ASICs.
+// Requires a separate operator reboot to resume mining.
+bool clearLockout(const char** reason);
 #ifdef TRIAL_GUARD_HOST_TEST
 void tickForHostTest();
 void resetForHostTest();
