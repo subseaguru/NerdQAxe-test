@@ -237,6 +237,26 @@ class TestMinerPoolCorrelation(unittest.TestCase):
         self.assertIsNone(row["delta_rejected"])
         self.assertEqual(row["share_attribution"],"unavailable")
 
+    def test_reconnect_transition_does_not_assign_preconnect_shares(self):
+        obs,_=self.watch()
+        obs.observe(dashboard(connected=False,accepted=50),now=NOW)
+        result=obs.observe(dashboard(connected=True,uptime=2060,accepted=60),
+                           now=NOW+timedelta(minutes=1))
+        self.assertIsNone(result["delta_accepted"])
+        self.assertEqual(result["share_attribution"],"unavailable")
+        stable=obs.observe(dashboard(connected=True,uptime=2120,accepted=63),
+                           now=NOW+timedelta(minutes=2))
+        self.assertEqual(stable["delta_accepted"],3)
+
+    def test_windows_pool_monitor_failure_does_not_count_miner_offline(self):
+        obs,_=self.watch()
+        def broken_health():
+            raise RuntimeError("PC monitor unavailable")
+        self.assertTrue(obs.poll(lambda:dashboard(),health=broken_health))
+        self.assertIsNone(obs.snapshot()["last_error"])
+        self.assertEqual(obs.snapshot()["latest"]["pool_probe_status"],"not_observed")
+        self.assertEqual(obs.snapshot()["active_incidents"],[])
+
     def test_no_automatic_switching_even_with_disconnected_pool(self):
         obs,events=self.watch()
         for i in range(3):
