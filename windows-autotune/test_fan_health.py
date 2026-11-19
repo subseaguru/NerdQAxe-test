@@ -14,8 +14,20 @@ class TestFanHealth(unittest.TestCase):
         self.assertEqual(readings[0]["commanded_duty_pct"],85)
         self.assertEqual(readings[1]["measured_rpm"],0)
         self.assertIsNone(readings[1]["fan_header_voltage_v"])
+    def test_running_single_fan_unused_second_channel_never_faults(self):
+        # Observed NerdQAxe++ profile: M2 reports ~1700 RPM while M1 has
+        # zero tach feedback despite both receiving PWM commands.
+        h=FanHealth()
+        for _ in range(15):
+            self.assertEqual(h.observe(sample()),[])
+        self.assertEqual(h.public()["observed_running_channels"],[0])
+        self.assertEqual(h.public()["no_tach_advisories"],[])
+        self.assertEqual(h.public()["fan_channels"][1]["observation"],
+                         "presence_unverified")
+
     def test_three_no_tach_readings_once_and_two_good_to_clear(self):
         h=FanHealth()
+        h.observe(sample(rpm1=1200))  # Establish this channel has a tach.
         self.assertEqual(h.observe(sample()),[])
         self.assertEqual(h.observe(sample()),[])
         triggered=h.observe(sample())
@@ -27,6 +39,16 @@ class TestFanHealth(unittest.TestCase):
         cleared=h.observe(sample(rpm1=1200))
         self.assertEqual(len(cleared),1)
         self.assertEqual(h.public()["no_tach_advisories"],[])
+
+    def test_loss_of_known_channel_zero_triggers_advisory(self):
+        h=FanHealth()
+        h.observe(sample())
+        for _ in range(2):
+            self.assertEqual(h.observe(sample(rpm0=0)),[])
+        alerts=h.observe(sample(rpm0=0))
+        self.assertEqual(len(alerts),1)
+        self.assertIn("Fan channel 0",alerts[0][1])
+        self.assertNotIn(1,h.public()["no_tach_advisories"])
     def test_idle_command_not_fault(self):
         h=FanHealth()
         for _ in range(5): self.assertEqual(h.observe(sample(duty1=20,rpm1=0)),[])
@@ -41,6 +63,7 @@ class TestFanHealth(unittest.TestCase):
         self.assertEqual(fan_readings({"thermal":{"fans":[{"speed":80,"rpm":500.5}]}}),[])
     def test_absent_reading_not_proof_of_recovery(self):
         h=FanHealth()
+        h.observe(sample(rpm1=1400))
         for _ in range(3):h.observe(sample())
         self.assertIn(1,h.advisories)
         h.observe({"thermal":{"fans":[]}})
