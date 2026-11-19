@@ -5,9 +5,9 @@ thermal.fans[].rpm (tachometer feedback). These do NOT measure supply voltage
 at individual fan connectors. In particular, power.voltage is miner input
 voltage, not fan-header voltage; never call a PWM command voltage applied.
 
-Hardware fan presence is not discoverable from this API. A channel at 0 RPM
-therefore generates a *tach response unverified* advisory, NOT a definitive
-failed motor diagnosis. No fan settings are altered by this code.
+Hardware fan presence is not discoverable from this API. A channel at 0 RPM without any prior detected tach signal is classified
+*fan presence unverified*, NOT a failure. A no-tach advisory requires the
+same channel to have previously reported a valid running tach signal. No fan settings are altered by this code.
 """
 import math
 
@@ -54,6 +54,7 @@ class FanHealth:
         self.streak={}
         self.recovered={}
         self.advisories=set()
+        self.observed_running=set()  # Learned actual tach-producing channels.
         self.latest=[]
         self.available=False
 
@@ -69,15 +70,19 @@ class FanHealth:
             self.recovered.clear()
             return events
         self.available=True
-        present={r["channel"] for r in readings}
-        self.advisories.intersection_update(present)
+        # A silent/unused connector must not be diagnosed as a stalled fan.
+        # Keep previously learned tach presence across a temporary missing
+        # reading, but reset it when the user selects a different miner.
         self.latest=readings
         for row in readings:
             ch=row["channel"]
             command=row["commanded_duty_pct"]
             rpm=row["measured_rpm"]
             trying=command>=MIN_COMMANDED_DUTY
-            no_tach=trying and rpm<MIN_RUNNING_RPM
+            if rpm>=MIN_RUNNING_RPM:
+                self.observed_running.add(ch)
+            expected=ch in self.observed_running
+            no_tach=expected and trying and rpm<MIN_RUNNING_RPM
             if no_tach:
                 self.streak[ch]=self.streak.get(ch,0)+1
                 self.recovered[ch]=0
@@ -102,9 +107,11 @@ class FanHealth:
                 self.streak[ch]=0
                 self.recovered[ch]=0
             row["observation"]=(
-                "no_tach_at_command" if no_tach else
                 "tach_detected" if rpm>=MIN_RUNNING_RPM else
+                "no_tach_at_command" if no_tach else
+                "presence_unverified" if trying else
                 "insufficient_drive_to_assess")
+            row["fan_presence_confirmed_by_tach"]=expected
             row["advisory_active"]=ch in self.advisories
             row["command_is_voltage_measurement"]=False
         return events
@@ -113,5 +120,6 @@ class FanHealth:
         return dict(available=self.available,
                     fan_channels=list(self.latest),
                     no_tach_advisories=sorted(self.advisories),
+                    observed_running_channels=sorted(self.observed_running),
                     voltage_verification="not_available_from_nerdos_api",
                     command_type="PWM duty %, not measured fan-header voltage")
