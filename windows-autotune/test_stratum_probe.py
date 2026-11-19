@@ -151,7 +151,6 @@ class TestStratum(unittest.TestCase):
                                             jobs_seen=0, first_job_ms=None,
                                             authorization="not_attempted", shares_submitted=0)
                 m = pool_monitor.Monitor()
-                m.stop.set()
                 m.set_config(dict(interval_hours=4, pools=[self.pool]))
                 m._scan()
                 self.assertEqual(m.public()["recommendation"], [])
