@@ -10,9 +10,9 @@ This PR is isolated from the Windows health-watch prototype. It does not change 
 - Only requests with `trialAction: "begin"` enter this mode; ordinary original firmware settings actions are still available **outside** a trial.
 - A candidate **cannot increase frequency or core voltage** compared with the active board profile. Frequency minimum 500 MHz; core voltage minimum 1120 mV; timeout 1200–3600 seconds.
 - An independent NVS record holds the **original frequency and voltage** and is committed before any candidate setting is applied.
-- Any reboot with an active trial triggers restoration **before ASIC startup**.
-- The firmware task checks expiry and gross current, ASIC temperature, VR temperature, regulator/board faults and missing sensors. The trial task is separate from the Windows controller.
-- Guard caps for this *prototype* are 7.8 A, 60°C ASIC, 65°C VR, plus the board's original max-current constraint (8 A on older profile, 10 A on rev7). These conservative checks **do not establish a safe continuous rating** for barrel connector, fuse holder or traces.
+- Any reboot with a pending trial enters **network-only safe mode** without ASIC initialization, whether the current config was already written or not. The original profile remains in the durable backup marker; a separate explicit recovery acknowledgement and reboot are needed.
+- The firmware task checks expiry, gross current, ASIC temperature, VR temperature, regulator/board faults and missing sensors independently of Windows. **Critical faults trigger PowerManagementTask::shutdown() and latch ASIC power OFF without restoring the potentially higher-power original profile.** Ordinary deadline expiry can restore the original profile only when the current telemetry reports no active fault.
+- Guard caps for this *prototype* are 7.8 A, 60°C ASIC, 65°C VR, plus the board's reported max-current display-scale values (8 A on older profile, 10 A on rev7). These are **software warning/guard values, not independent electrical ratings** of the connector, fuse holder or traces.
 - A successful manual commit is allowed only after at least 15 min, and no detected guard fault; **successful CI is not permission to use the candidate unsupervised**.
 - The original stock NerdOS power/thermal protections remain in place.
 
@@ -22,7 +22,7 @@ This PR is isolated from the Windows health-watch prototype. It does not change 
 {"trialAction":"begin","frequency":550,"coreVoltage":1150,"trialSeconds":1800}
 ```
 
-Follow with explicit `{"trialAction":"abort"}` to restore, or `{"trialAction":"commit"}` after 15 min of successful validation. The `GET /api/v2/settings` response includes a `tuningTrial` object for observability. Do not expose the miner HTTP API to the internet. Existing OTP and allowed-network checks still apply.
+Follow with explicit `{"trialAction":"abort"}` to restore only while the trial remains healthy, or `{"trialAction":"commit"}` after 15 min of successful validation. After a critical fault or interrupted reboot, inspect the hardware and send `{"trialAction":"clearLockout","inspectedHardware":true}` through the **existing network/OTP-protected** settings handler, then initiate a separate operator-controlled reboot. No API action may remotely power the ASICs back on in the lockout boot. `GET /api/v2/settings` includes `tuningTrial.active` and `tuningTrial.lockout`. Do not expose this API to the internet.
 
 ## Required tests before a physical pilot
 
@@ -30,11 +30,11 @@ Follow with explicit `{"trialAction":"abort"}` to restore, or `{"trialAction":"c
 |---|---|---|
 | 1 | No pending trial on clean boot | Original board settings untouched; no extra NVS writes |
 | 2 | Fail NVS write before trial begin | Candidate must NOT be applied |
-| 3 | Cut power after backup committed, before candidate persisted | Boot restores original profile before mining |
-| 4 | Cut power during trial | Boot restores original profile; no persistent candidate |
+| 3 | Cut power after backup committed, before candidate persisted | Safe-mode network boot; ASICs remain disabled; manual acknowledgement then reboot restores original profile |
+| 4 | Cut power during trial | Safe-mode network boot; no ASIC initialization until original profile is durably acknowledged and a separate reboot occurs |
 | 5 | Watchdog deadline passes with no PC connection | Board restores original profile autonomously |
-| 6 | Temperature/current/board fault during trial | Restores previous profile, retains platform hardware fault protections |
-| 7 | Fail NVS write during rollback | Pending marker remains; repeated boot recovery attempts; ASIC should not start if boot recovery fails |
+| 6 | Temperature/current/board fault during trial | ASIC power latched OFF; **does not restore higher-power original profile** under active fault; NVS marker retained |
+| 7 | Fail NVS write during rollback | Pending marker remains; any subsequent boot stays in safe mode; explicit recovery may retry storage write |
 | 8 | Attempt frequency/voltage increase or simultaneous normal settings edit | Rejected before any setting changes |
 | 9 | Attempt commit before 15 minutes, or after fault | Must reject; original saved record stays available |
 | 10 | Explicit abort vs commit after 15 minutes | Abort restores previous settings; commit persists candidate then removes marker |
@@ -47,20 +47,20 @@ Follow with explicit `{"trialAction":"abort"}` to restore, or `{"trialAction":"c
 
 - [ ] ESP-IDF compilation succeeds.
 - [ ] Independent security and source review (including HTTP authentication, NVS failure modes, flash-wear, and watchdog timing).
-- [ ] Dedicated unit/fault-injection tests for the C++ firmware transaction state machine (not yet present).
+- [x] 20 deterministic native unit/fault-injection tests passed for the C++ firmware transaction state machine (host-simulated NVS and sensors; **not hardware**).
 - [ ] Baseline backup and full recovery path tested on a **separate spare board**.
 - [ ] Physical tests: staged trial, Wi-Fi interruption, power cut, timeout and forced rollback.
 - [ ] 24h stable comparison using measured input current, VR temperature, ASIC errors, stable accepted shares and chip detection.
 - [ ] Verify exact PCB revision and input connector current rating.
 - [ ] Explicit operator acceptance before installing anything on production miner.
 
-**Known limitations:** This prototype does not implement signed host heartbeats, advanced Stratum health diagnosis, on-miner rich incident history, per-chip rollback, or autonomous recovery from a latched electrical/thermal hardware fault. Firmware failure or corrupted trial NVS may require USB recovery; it has NOT been tested for graceful remote recovery. Any trial must be directly supervised until those cases have been validated.
+**Known limitations:** This prototype does not implement signed host heartbeats, advanced Stratum diagnosis, durable rich event history, per-chip rollback or automatic recovery from a latched electrical/thermal fault. Deliberate safe mode means an interrupted trial requires operator acknowledgement before mining resumes. A corrupt NVS record or OTP initialization failure may require USB service. Native tests do not establish that the device will continue serving the recovery UI on actual hardware. Direct supervision remains required.
 
 
 ## Native fault-injection CI result
 
-- **16/16 deterministic native C++ tests passed** in GitHub Actions:
-  https://github.com/subseaguru/NerdQAxe-test/actions/runs/44431987383
+- **20/20 deterministic native C++ tests passed** in GitHub Actions:
+  https://github.com/subseaguru/NerdQAxe-test/actions/runs/44433433263
 - Test source: `tools/firmware/tests/test_trial_guard.cpp`. It compiles
   the actual `tools/firmware/trial_guard.cpp` against an in-memory
   ESP-IDF shim. No hardware, flash chip or miner are connected.
@@ -73,12 +73,7 @@ Follow with explicit `{"trialAction":"abort"}` to restore, or `{"trialAction":"c
 **Release-blocking design issue:**
 https://github.com/subseaguru/NerdQAxe-test/issues/3
 
-A critical thermal/current fault currently restores the previously saved
-profile, which could use **more** frequency/voltage than the experimental
-profile. That may increase power under an already unsafe condition. The
-recovery logic needs a distinct *safe-off / latched fault* path before this
-can be treated as a safety system. Build and host-test success do not
-close this blocker.
+**Source-level correction committed:** critical electrical, thermal, sensor and board faults now request ASIC power shutdown and latch the saved backup marker. Any interrupted trial produces a network-only safe boot with no ASIC initialization. The operator must acknowledge hardware inspection, explicitly clear the lockout and separately reboot. This source-level correction passed host simulation; the issue remains **open** pending successful full ESP-IDF compilation and instrumented hardware fault validation.
 
 These simulated tests do not cover actual ESP32 power interruption during
 an NVS commit, regulator dynamics, connector heating, flash wear, or
