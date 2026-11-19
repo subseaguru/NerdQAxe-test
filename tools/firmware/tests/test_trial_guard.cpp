@@ -293,6 +293,18 @@ int main() {
             require(!powerCycle(), "corrupt marker allowed boot");
             require(hasPendingMarker(), "corrupt record was erased");
         });
+        run("correlated two-field NVS corruption is rejected", [] {
+            require(begin(), "trial start");
+            // Original weak XOR checksum would miss equal bit flips in the
+            // old and new frequency fields; a CRC must reject this.
+            auto& blob = flash.at("sq_trial_v1/pending");
+            require(blob.size() >= 16, "unexpected record size");
+            blob[4] ^= 0x01; // old frequency low byte
+            blob[8] ^= 0x01; // new frequency low byte
+            require(!powerCycle(), "compensating corruption permitted boot");
+            require(TrialGuard::status().lockout, "corrupt marker not quarantined");
+            require(!clearLockout(), "corrupt record was releaseable");
+        });
         run("manual recovery cannot be invoked without a lockout", [] {
             require(!clearLockout(), "clearLockout succeeded without interrupted trial");
         });
