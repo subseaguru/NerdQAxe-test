@@ -1,4 +1,4 @@
-"""Persistent controller data path across source and PyInstaller launches.
+r"""Persistent controller data path across source and PyInstaller launches.
 
 Source runs retain the existing windows-autotune/data directory. Windows
 bundles use %LOCALAPPDATA%\NerdQAxeController\data so installation upgrades,
