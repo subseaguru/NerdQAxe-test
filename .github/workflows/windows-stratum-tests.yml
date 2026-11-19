@@ -24,4 +24,4 @@ jobs:
         run: python -m compileall -q .
       - name: Offline controller and Stratum mock pool tests
         working-directory: windows-autotune
-        run: python -m unittest -v test_controller.py test_stratum_probe.py
+        run: python -m unittest -v test_controller.py test_stratum_probe.py test_pool_reliability.py
