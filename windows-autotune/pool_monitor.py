@@ -13,11 +13,13 @@ import statistics
 import threading
 import time
 from urllib.parse import urlsplit
+from stratum_probe import observe as observe_stratum
 
 DATA = Path(__file__).resolve().parent / 'data'
 DATA.mkdir(exist_ok=True)
 CONFIG_PATH = DATA / 'pools.json'
 HISTORY_PATH = DATA / 'pool_checks.csv'
+STRATUM_HISTORY_PATH = DATA / 'stratum_checks.csv'
 
 DEFAULT = {
     'interval_hours': 4,
@@ -131,15 +133,17 @@ class Monitor:
                     'recommendation':self._recommendation()}
 
     def _recommendation(self):
-        candidates=[r for r in self.results if r['reachable']]
+        # A TCP-successful endpoint is not necessarily a Stratum pool.
+        # Compare only valid protocol responders; still NOT a profitability ranking.
+        candidates=[r for r in self.results if r.get('subscribe_ok') is True]
         # ONLY compare equivalent coins, algorithm, payout and transport; not profitability.
         by_type={}
         for r in candidates:
             key=(r['coin'],r['algorithm'],r['payout'],r['tls'])
             by_type.setdefault(key,[]).append(r)
         return [dict(coin=k[0],algorithm=k[1],payout=k[2],tls=k[3],
-                     fastest=min(v,key=lambda x:x['latency_ms']),
-                     caveat='Fastest reachable endpoint from Windows PC, not proven best miner profit or pool health')
+                     fastest=min(v,key=lambda x:x['subscribe_ms']),
+                     caveat='Fastest successful Stratum V1 subscription from Windows PC. No mining authorization or accepted-share proof; this is not a profitability ranking')
                 for k,v in by_type.items()]
 
     def set_config(self, cfg):
@@ -185,9 +189,28 @@ class Monitor:
             for pool in pools:
                 if self.stop.is_set(): break
                 r=probe(pool)
+                # Separate one bounded Stratum subscription from the TCP checks.
+                # No mining.authorize or mining.submit (even if credentials exist).
+                if r['successes'] > 0:
+                    sr=observe_stratum(pool, timeout=3.0, observe_seconds=1.0)
+                else:
+                    sr=dict(subscribe_ok=False, stratum_status='unreachable',
+                            stratum_error='DNS/TCP precheck did not succeed',
+                            subscribe_ms=None, jobs_seen=0, first_job_ms=None,
+                            authorization='not_attempted', shares_submitted=0,
+                            work_observation='not_proven')
+                r.update(sr)
                 results.append(r)
                 with HISTORY_PATH.open('a',newline='',encoding='utf-8') as f:
                     cols=['checked_at','id','name','host','port','dns_ok','reachable','successes','attempts','latency_ms','coin','algorithm','payout','tls','error']
+                    w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
+                    if f.tell()==0:w.writeheader()
+                    w.writerow(r)
+                with STRATUM_HISTORY_PATH.open('a',newline='',encoding='utf-8') as f:
+                    cols=['checked_at','id','name','host','port','coin','algorithm','payout','tls',
+                          'stratum_version','subscribe_ok','stratum_status','subscribe_ms',
+                          'jobs_seen','first_job_ms','work_observation','authorization',
+                          'shares_submitted','stratum_error']
                     w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
                     if f.tell()==0:w.writeheader()
                     w.writerow(r)
@@ -195,7 +218,7 @@ class Monitor:
                 self.results=results
                 self.last_scan=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
                 self._save()
-            self.write_event('info',f'Pool checks completed: {sum(r["reachable"] for r in results)}/{len(results)} reachable. No pool settings changed.')
+            self.write_event('info',f'Pool checks completed: {sum(r["reachable"] for r in results)}/{len(results)} TCP reachable, {sum(r.get("subscribe_ok",False) for r in results)}/{len(results)} Stratum subscribed. No pool settings changed.')
         except Exception as e:
             self.write_event('error',f'Pool monitor error: {e}')
         finally:
