@@ -46,15 +46,15 @@ def event(level, message, **fields):
     # fields and raw payloads never enter persistent diagnostics.
     item = dict(at=stamp(), level=str(level)[:20], message=str(message)[:400])
     with LOCK:
-        STATE['messages'] = ((STATE.get('messages') or []) + [item])[-100:]
-        save_bounded_event(EVENT_FILE, item, limit=150, max_bytes=65536)
+        STATE['messages'] = ((STATE.get('messages') or []) + [item])[-40:]
+        save_bounded_event(EVENT_FILE, item, limit=80, max_bytes=24576)
         persist()
 
 
 def persist():
     # Compact interactive state; do not store unbounded candidate history.
-    STATE['results']=(STATE.get('results') or [])[-96:]
-    STATE['messages']=(STATE.get('messages') or [])[-100:]
+    STATE['results']=(STATE.get('results') or [])[-40:]
+    STATE['messages']=(STATE.get('messages') or [])[-40:]
     temp = STATE_FILE.with_suffix('.tmp')
     temp.write_text(json.dumps(STATE, indent=2), encoding='utf-8')
     temp.replace(STATE_FILE)
@@ -238,8 +238,8 @@ def score(samples, base, mode, limits):
 
 def append_csv(row):
     fields = ['timestamp', 'frequency', 'coreVoltage', 'ok', 'score', 'gh', 'watts', 'gh_per_w', 'max_asic_temp', 'max_vr_temp', 'error_gh', 'samples', 'reason']
-    save_bounded_sample(RESULT_FILE,fields,row,limit=128,identity=(),
-                        max_age_days=30,max_bytes=65536)
+    save_bounded_sample(RESULT_FILE,fields,row,limit=60,identity=(),
+                        max_age_days=30,max_bytes=32768)
 
 
 def run_tune(params):
@@ -351,7 +351,8 @@ button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{paddi
 <p id="poolStatus" class="muted"></p><table><thead><tr><th>Pool</th><th>Endpoint</th><th>DNS</th><th>TCP/TLS</th><th>Median connect</th><th>Stratum V1</th><th>Subscribe</th><th>History</th><th>95% lower</th><th>Evidence state</th><th>Jobs seen*</th><th>Last checked</th></tr></thead><tbody id="poolRows"></tbody></table>
 <p id="poolCompare" class="muted">Awaiting repeated Stratum observations.</p><p class="muted">Reliability: rolling 14 days / up to 48 probes. A conservative 95% Wilson lower bound is shown only for protocol subscription success. A minimum of six decisive samples is required before comparisons; no payout or miner-side share claim.</p><p class="muted">*Job notifications are observed passively, without authorization; zero notifications does NOT mean a pool stopped serving actual miners. Server may require authorization before sending work.</p><p class="warning">Stratum subscription latency is not a profitability metric. Automatic pool switching is intentionally NOT enabled in this version.</p></div>
 <div class="panel"><h2>Actual miner-side pool/share evidence (read-only)</h2><p class="muted">NerdOS dashboard data from the miner every 60 seconds after Connect &amp; Inspect. Reports active pool and connection status, 1m hashrate, global share deltas only with unchanged single-pool context, and possible incidents. No wallet usernames retained. Distinguishes miner connection from Windows Stratum probes. No pool switching.</p><button class="secondary" onclick="minerPoolCheck()">Read miner pool state now</button><p id="minerPoolState" class="muted">Not connected</p><pre id="minerPoolIncidents">No observations</pre></div>
-<div class="panel"><h2>Download diagnostics</h2><p class="muted">Export all saved AutoTune results, full activity log, TCP and Stratum pool-check histories, and a redacted session snapshot in one ZIP. The export does not include credentials, wallet addresses or raw miner firmware logs.</p><button class="secondary" onclick="downloadLogs()">Download All AutoTune Logs (.zip)</button><span id="downloadStatus" class="muted" style="margin-left:12px"></span></div>
+<div class="panel"><h2>Fan feedback verification</h2><p class="muted">Compares fan duty commands with tachometer RPM across repeated samples. Fan-header voltage is not measured; a connector might be unused. No fan settings are changed.</p><pre id="fanHealthState">Awaiting fan telemetry</pre></div>
+<div class="panel"><h2>Download diagnostics</h2><p class="muted">Export compact recent baseline summaries, incidents, TCP/Stratum measurements and miner telemetry. Raw logs are not retained. The export does not include credentials, wallet addresses or raw miner firmware logs.</p><button class="secondary" onclick="downloadLogs()">Download All AutoTune Logs (.zip)</button><span id="downloadStatus" class="muted" style="margin-left:12px"></span></div>
 <div class="panel"><h2>Results</h2><table><thead><tr><th>Frequency</th><th>Voltage</th><th>10m hashrate</th><th>Power</th><th>GH/W</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Activity log</h2><pre id="log"></pre></div>
 <script>
 async function request(path,body){let o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Controller-Token':window.autotuneToken},body:JSON.stringify(body)};let r=await fetch(path,o);let x=await r.json();if(!r.ok)throw Error(x.error||r.statusText);return x}
@@ -377,6 +378,8 @@ document.getElementById('poolRows').innerHTML=p.results.map(y=>{const h=scores[y
 let obs=x.miner_pool_observer;
 if(obs){const h=obs.latest;document.getElementById('minerPoolState').textContent=obs.last_error?obs.last_error:h?('Miner active pool: '+h.active_pool+':'+(h.active_port??'—')+' · connected: '+h.active_connected+' · 1m: '+h.hashrate_1m_gh.toFixed(1)+' GH/s · share deltas: '+(h.delta_accepted??'unknown')+' accepted / '+(h.delta_rejected??'unknown')+' rejected · Windows Stratum: '+h.pool_probe_status+' · observation: '+h.evidence):'Waiting for first read-only sample';
 document.getElementById('minerPoolIncidents').textContent=(obs.active_incidents||[]).length?'Advisories: '+obs.active_incidents.join(', '):'No active advisories (not proof of problem-free mining)';
+const fh=obs.fans||{};
+document.getElementById('fanHealthState').textContent=fh.available?(fh.fan_channels||[]).map(f=>'Channel '+f.channel+': '+f.commanded_duty_pct+'% commanded; '+f.measured_rpm+' RPM; '+f.observation+(f.advisory_active?' (NO TACH ADVISORY)':'')).join('\n'):'No validated fan readings yet';
 }
 }catch(e){console.error(e)}}
 document.getElementById('poolList').addEventListener('input',()=>{document.getElementById('poolList').dataset.edited='1'});
@@ -500,8 +503,8 @@ def main():
         if STATE_FILE.exists():
             try:
                 old=json.loads(STATE_FILE.read_text(encoding='utf-8'))
-                STATE['messages']=old.get('messages',[])[-100:]
-                STATE['results']=old.get('results',[])[-96:]
+                STATE['messages']=old.get('messages',[])[-40:]
+                STATE['results']=old.get('results',[])[-40:]
                 # Deliberately DO NOT restart tuning after a controller crash.
                 if old.get('status','idle') not in ('idle','locked','stopped'):
                     STATE['status']='interrupted'
