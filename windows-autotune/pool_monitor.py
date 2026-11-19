@@ -16,9 +16,9 @@ from urllib.parse import urlsplit
 from stratum_probe import observe as observe_stratum
 from pool_reliability import Ledger, compare
 from data_retention import append_csv as save_bounded_sample
+from storage_paths import data_dir
 
-DATA = Path(__file__).resolve().parent / 'data'
-DATA.mkdir(exist_ok=True)
+DATA = data_dir()
 CONFIG_PATH = DATA / 'pools.json'
 HISTORY_PATH = DATA / 'pool_checks.csv'
 STRATUM_HISTORY_PATH = DATA / 'stratum_checks.csv'

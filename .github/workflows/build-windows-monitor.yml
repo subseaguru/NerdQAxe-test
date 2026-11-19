@@ -1,0 +1,46 @@
+name: Windows monitor release candidate
+
+on:
+  pull_request:
+    paths:
+      - "windows-autotune/**"
+      - ".github/workflows/build-windows-monitor.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-bundle:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install pinned Windows packager
+        run: python -m pip install --disable-pip-version-check pyinstaller==6.16.0
+      - name: Run full offline regression suite on Windows
+        run: python -m unittest discover -s windows-autotune -p "test_*.py" -v
+      - name: Build standalone Windows monitoring EXE folder
+        run: python -m PyInstaller --noconfirm --clean --onedir --console --name NerdQAxeMonitor windows-autotune/monitor_launcher.py
+      - name: Smoke-test actual EXE and miner-write lockout
+        run: python windows-autotune/smoke_windows_bundle.py dist/NerdQAxeMonitor/NerdQAxeMonitor.exe
+      - name: Include quick start, compress and record SHA-256
+        shell: pwsh
+        run: |
+          Copy-Item windows-autotune/README_MONITOR.md dist/NerdQAxeMonitor/README_MONITOR.md
+          Compress-Archive -Path dist/NerdQAxeMonitor -DestinationPath NerdQAxeMonitor-windows-x64.zip -Force
+          $hash = (Get-FileHash NerdQAxeMonitor-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  NerdQAxeMonitor-windows-x64.zip" | Out-File -Encoding ascii NerdQAxeMonitor-windows-x64.sha256
+          Write-Output "ZIP SHA-256: $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NerdQAxeMonitor-windows-x64
+          path: |
+            NerdQAxeMonitor-windows-x64.zip
+            NerdQAxeMonitor-windows-x64.sha256
+          retention-days: 14
+          if-no-files-found: error

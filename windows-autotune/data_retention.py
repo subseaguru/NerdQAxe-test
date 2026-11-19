@@ -84,8 +84,14 @@ def append_csv(path, fields, row, *, limit=128, max_age_days=14,
                     old=[dict(x) for x in old_reader if x]
                 else:
                     old_reader=csv.DictReader(io.StringIO(tail))
-                    if tuple(old_reader.fieldnames or ())==fields:
-                        old=[dict(x) for x in old_reader if x]
+                    previous_fields=tuple(old_reader.fieldnames or ())
+                    # Additive schema upgrades must preserve the prior baseline,
+                    # leaving the newly introduced metric columns empty.
+                    if previous_fields==fields or (
+                        set(previous_fields).issubset(fields) and
+                        ("checked_at" in previous_fields or "timestamp" in previous_fields)
+                    ):
+                        old=[{k:x.get(k,"") for k in fields} for x in old_reader if x]
             except (OSError,csv.Error,UnicodeError):
                 old=[]
         old.append(clean)
