@@ -187,7 +187,18 @@ class Monitor:
                 # Separate one bounded Stratum subscription from the TCP checks.
                 # No mining.authorize or mining.submit (even if credentials exist).
                 if r['successes'] > 0:
-                    sr=observe_stratum(pool, timeout=3.0, observe_seconds=1.0)
+                    try:
+                        sr=observe_stratum(pool, timeout=3.0, observe_seconds=1.0)
+                    except Exception as exc:
+                        # An exception inside our observer is NOT evidence that
+                        # a remote pool is down. Keep the sample inconclusive.
+                        sr=dict(subscribe_ok=False, stratum_status='observer_error',
+                                stratum_error='Local observer error',
+                                subscribe_ms=None, jobs_seen=0, first_job_ms=None,
+                                authorization='not_attempted', shares_submitted=0,
+                                work_observation='not_proven')
+                        self.write_event('error',
+                            f"Stratum observer exception for profile {pool['id']}: {type(exc).__name__}")
                 else:
                     sr=dict(subscribe_ok=False, stratum_status='unreachable',
                             stratum_error='DNS/TCP precheck did not succeed',
