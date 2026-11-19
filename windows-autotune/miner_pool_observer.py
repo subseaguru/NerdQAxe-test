@@ -25,7 +25,10 @@ from data_retention import append_csv as save_bounded_sample
 
 COLUMNS = (
     "checked_at", "miner", "uptime_s", "shutdown", "board_error",
-    "hashrate_1m_gh", "shares_accepted", "shares_rejected",
+    "hashrate_1m_gh", "hashrate_10m_gh", "input_power_w",
+    "asic_temp_c", "vr_temp_c", "efficiency_gh_per_w",
+    "fan0_duty_pct", "fan0_rpm", "fan1_duty_pct", "fan1_rpm",
+    "shares_accepted", "shares_rejected",
     "delta_accepted", "delta_rejected", "share_attribution",
     "active_pool", "active_port", "active_connected", "active_pool_count",
     "pool_probe_status", "pool_probe_age_s", "evidence", "incident_count"
@@ -46,6 +49,13 @@ def _bool(value, field):
     if not isinstance(value, bool):
         raise ValueError(f"Missing or invalid {field}")
     return value
+
+
+def _optional_number(obj, key, field):
+    """Optional only when unavailable, not when malformed or non-finite."""
+    if not isinstance(obj, dict) or key not in obj:
+        return None
+    return _number(obj[key], field)
 
 
 def _host(raw):
@@ -85,6 +95,10 @@ def decode(dashboard):
         shutdown=_bool(system.get("shutdown"),"system.shutdown"),
         board_error=_number(system.get("boardError"),"system.boardError",integer=True),
         hashrate_1m_gh=_number(perf.get("hashRate1m"),"performance.hashRate1m"),
+        hashrate_10m_gh=_optional_number(perf,"hashRate10m","performance.hashRate10m"),
+        input_power_w=_optional_number(dashboard.get("power"),"watts","power.watts"),
+        asic_temp_c=_optional_number(dashboard.get("thermal"),"asicTemp","thermal.asicTemp"),
+        vr_temp_c=_optional_number(dashboard.get("thermal"),"vrTemp","thermal.vrTemp"),
         shares_accepted=_number(perf.get("sharesAccepted"),"performance.sharesAccepted",integer=True),
         shares_rejected=_number(perf.get("sharesRejected"),"performance.sharesRejected",integer=True),
         pools=pools)
@@ -248,6 +262,10 @@ class Correlator:
             }
             actions=self._transitions(conditions)
             actions+=self.fans.observe(dashboard)
+            fan_channels={row["channel"]:row for row in self.fans.public()["fan_channels"]}
+            h10=m["hashrate_10m_gh"]
+            watts=m["input_power_w"]
+            gh_per_w=round(h10/watts,3) if h10 is not None and watts and h10>0 else None
             evidence=(
                 "miner_shutdown" if m["shutdown"] else
                 "board_fault" if m["board_error"] else
@@ -261,6 +279,13 @@ class Correlator:
                 miner=self.target,uptime_s=m["uptime_s"],
                 shutdown=m["shutdown"],board_error=m["board_error"],
                 hashrate_1m_gh=m["hashrate_1m_gh"],
+                hashrate_10m_gh=h10,input_power_w=watts,
+                asic_temp_c=m["asic_temp_c"],vr_temp_c=m["vr_temp_c"],
+                efficiency_gh_per_w=gh_per_w,
+                fan0_duty_pct=fan_channels.get(0,{}).get("commanded_duty_pct"),
+                fan0_rpm=fan_channels.get(0,{}).get("measured_rpm"),
+                fan1_duty_pct=fan_channels.get(1,{}).get("commanded_duty_pct"),
+                fan1_rpm=fan_channels.get(1,{}).get("measured_rpm"),
                 shares_accepted=m["shares_accepted"],shares_rejected=m["shares_rejected"],
                 delta_accepted=accepted,delta_rejected=rejected,share_attribution=attribution,
                 active_pool=active[0]["host"] if len(active)==1 else "multiple_or_none",
@@ -295,7 +320,7 @@ class Correlator:
             self.event(level,message)
         return self.last_error
 
-    def poll(self, fetch, health=None, is_tuning=lambda:False):
+    def poll(self, fetch, health=None, is_tuning=lambda:False, on_sample=None):
         with self.lock:
             if not self.target or self._busy or is_tuning():
                 return False
@@ -311,7 +336,13 @@ class Correlator:
                     # Windows-side observer failure is NOT miner telemetry loss.
                     # Continue using only the authenticated miner dashboard.
                     pc_health=None
-                self.observe(data,pc_health,target=target)
+                observed=self.observe(data,pc_health,target=target)
+                if observed is not None and callable(on_sample):
+                    # A failure to update UI tiles is NOT a miner/pool outage.
+                    try:
+                        on_sample(data)
+                    except Exception:
+                        pass
             except Exception:
                 # Restrict errors to a generic status to avoid untrusted
                 # miner response strings or credentials leaking into events.
@@ -321,8 +352,9 @@ class Correlator:
             with self.lock:
                 self._busy=False
 
-    def run(self, fetch, health=None, is_tuning=lambda:False, period=60):
+    def run(self, fetch, health=None, is_tuning=lambda:False, period=60,
+            on_sample=None):
         if not 30<=period<=3600:
             raise ValueError("Minimum periodic sampling interval is 30 seconds")
         while not self.stop.wait(period):
-            self.poll(fetch,health,is_tuning)
+            self.poll(fetch,health,is_tuning,on_sample=on_sample)
