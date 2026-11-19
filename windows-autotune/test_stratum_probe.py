@@ -1,5 +1,6 @@
 """Offline Stratum V1 observer tests: local simulated pool only."""
 import json
+from datetime import datetime, timezone
 import socketserver
 import tempfile
 import threading
@@ -142,7 +143,7 @@ class TestStratum(unittest.TestCase):
                   patch.object(pool_monitor, "probe") as tcp,
                   patch.object(pool_monitor, "observe_stratum") as stratum):
                 tcp.return_value = dict(id="fake", name="Fake", host="127.0.0.1", port=self.pool["port"],
-                                        checked_at="2026-11-18T20:00:00+00:00", dns_ok=True,
+                                        checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), dns_ok=True,
                                         reachable=True, successes=3, attempts=3, latency_ms=5,
                                         coin="DGB", algorithm="SHA256d", payout="solo",
                                         tls=False, error="")
@@ -180,7 +181,7 @@ class TestIntegratedPoolIncidents(unittest.TestCase):
             tcp_result = dict(id=pool["id"], name=pool["name"], host=pool["host"],
                               port=pool["port"], tls=False, coin="DGB",
                               algorithm="SHA256d", payout="solo",
-                              checked_at="2026-11-18T20:00:00+00:00",
+                              checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                               reachable=True, successes=3, attempts=3,
                               latency_ms=15, dns_ok=True, error="")
             events = []
@@ -221,7 +222,7 @@ class TestIntegratedPoolIncidents(unittest.TestCase):
             tcp_result = dict(id=pool["id"], name=pool["name"], host=pool["host"],
                               port=pool["port"], tls=False, coin="DGB",
                               algorithm="SHA256d", payout="solo",
-                              checked_at="2026-11-18T20:00:00+00:00",
+                              checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                               reachable=True, successes=3, attempts=3,
                               latency_ms=15, dns_ok=True, error="")
             events = []
