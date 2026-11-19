@@ -305,6 +305,40 @@ int main() {
             require(TrialGuard::status().lockout, "corrupt marker not quarantined");
             require(!clearLockout(), "corrupt record was releaseable");
         });
+        run("ASIC thermal trip leaves trial lower profile and powers off", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.chip_temp = 62;
+            TrialGuard::tickForHostTest();
+            require(POWER_MANAGEMENT_MODULE.powered_down && TrialGuard::status().lockout,
+                    "ASIC thermal trip failed to latch power off");
+            require(board.freq == 550 && hasPendingMarker(), "unsafe profile restoration");
+        });
+        run("board fault triggers hardware shutdown without rollback", [] {
+            require(begin(), "trial start");
+            SYSTEM_MODULE.boardError = Board::Error::FAILED;
+            TrialGuard::tickForHostTest();
+            require(POWER_MANAGEMENT_MODULE.powered_down, "board fault did not shut down");
+            require(board.freq == 550 && hasPendingMarker(), "board fault lost pending interlock");
+        });
+        run("missing current sensor after grace period latches shutdown", [] {
+            require(begin(), "trial start");
+            clock_us = 65LL * 1000000LL;
+            POWER_MANAGEMENT_MODULE.milliamp = 0;
+            TrialGuard::tickForHostTest();
+            require(POWER_MANAGEMENT_MODULE.powered_down && TrialGuard::status().lockout,
+                    "invalid current measurement permitted mining");
+        });
+        run("operator release never restarts ASICs without separate reboot", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.vr_temp = 71;
+            TrialGuard::tickForHostTest();
+            require(clearLockout(), "manual release failed");
+            require(POWER_MANAGEMENT_MODULE.powered_down, "release unexpectedly powered on ASIC");
+            require(TrialGuard::status().lockout, "release prematurely cleared runtime lockout");
+            require(!begin(), "trial began during release lockout");
+            require(powerCycle(), "explicit restart failed");
+            require(!TrialGuard::status().lockout, "new boot remains incorrectly latched");
+        });
         run("manual recovery cannot be invoked without a lockout", [] {
             require(!clearLockout(), "clearLockout succeeded without interrupted trial");
         });
