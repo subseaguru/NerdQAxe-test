@@ -41,4 +41,8 @@ bool commit(const char** reason);
 
 // Operator cancellation and watchdog fault both restore original settings.
 bool abort(const char** reason);
+#ifdef TRIAL_GUARD_HOST_TEST
+void tickForHostTest();
+void resetForHostTest();
+#endif
 }
