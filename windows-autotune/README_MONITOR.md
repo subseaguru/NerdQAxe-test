@@ -28,6 +28,10 @@ The Windows bundle writes only selected, compact monitoring information
 under %LOCALAPPDATA%\NerdQAxeController\data. The folder is retained when
 you replace the executable with a newer version.
 
+The one-minute CSV now stores 10-minute and one-minute hashrate,
+input power, ASIC/VR temperatures, computed GH/W, both fan PWM commands
+and tach RPM feedback, plus pool state and share counter changes. Main
+hashrate/power/temperature tiles update each minute after connection.
 No full raw HTTP responses, raw Stratum packets or raw NerdOS scrollback
 are persistently collected by this release. Each monitoring CSV is
 size-bounded and window-limited; events are compacted automatically.
