@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from pool_monitor import Monitor
+from miner_pool_observer import Correlator
 from log_export import build_archive
 
 DATA = Path(__file__).resolve().parent / 'data'
@@ -31,6 +32,8 @@ STOP = threading.Event()
 THREAD = None
 TOKEN = secrets.token_urlsafe(24)
 POOL_MONITOR = None
+MINER_POOL_OBSERVER = None
+MINER_POOL_THREAD = None
 
 
 def stamp():
@@ -345,6 +348,7 @@ button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{paddi
 <label>Pool profiles (JSON array; coin DGB, algorithm SHA256d)</label><textarea id="poolList" rows="8" spellcheck="false"></textarea>
 <p id="poolStatus" class="muted"></p><table><thead><tr><th>Pool</th><th>Endpoint</th><th>DNS</th><th>TCP/TLS</th><th>Median connect</th><th>Stratum V1</th><th>Subscribe</th><th>History</th><th>95% lower</th><th>Evidence state</th><th>Jobs seen*</th><th>Last checked</th></tr></thead><tbody id="poolRows"></tbody></table>
 <p id="poolCompare" class="muted">Awaiting repeated Stratum observations.</p><p class="muted">Reliability: rolling 14 days / up to 48 probes. A conservative 95% Wilson lower bound is shown only for protocol subscription success. A minimum of six decisive samples is required before comparisons; no payout or miner-side share claim.</p><p class="muted">*Job notifications are observed passively, without authorization; zero notifications does NOT mean a pool stopped serving actual miners. Server may require authorization before sending work.</p><p class="warning">Stratum subscription latency is not a profitability metric. Automatic pool switching is intentionally NOT enabled in this version.</p></div>
+<div class="panel"><h2>Actual miner-side pool/share evidence (read-only)</h2><p class="muted">NerdOS dashboard data from the miner every 60 seconds after Connect &amp; Inspect. Reports active pool and connection status, 1m hashrate, global share deltas only with unchanged single-pool context, and possible incidents. No wallet usernames retained. Distinguishes miner connection from Windows Stratum probes. No pool switching.</p><button class="secondary" onclick="minerPoolCheck()">Read miner pool state now</button><p id="minerPoolState" class="muted">Not connected</p><pre id="minerPoolIncidents">No observations</pre></div>
 <div class="panel"><h2>Download diagnostics</h2><p class="muted">Export all saved AutoTune results, full activity log, TCP and Stratum pool-check histories, and a redacted session snapshot in one ZIP. The export does not include credentials, wallet addresses or raw miner firmware logs.</p><button class="secondary" onclick="downloadLogs()">Download All AutoTune Logs (.zip)</button><span id="downloadStatus" class="muted" style="margin-left:12px"></span></div>
 <div class="panel"><h2>Results</h2><table><thead><tr><th>Frequency</th><th>Voltage</th><th>10m hashrate</th><th>Power</th><th>GH/W</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Activity log</h2><pre id="log"></pre></div>
 <script>
@@ -354,6 +358,7 @@ async function connectMiner(){try{let x=await request('/action/connect',{miner:d
 async function start(){if(!document.getElementById('confirm').checked){alert('Confirm the risk acknowledgement first.');return}let p={mode:document.getElementById('mode').value,warmup_seconds:60*Number(document.getElementById('warmup').value),dwell_seconds:60*Number(document.getElementById('dwell').value),max_watts:Number(document.getElementById('watts').value),max_asic_temp:Number(document.getElementById('asictemp').value),max_vr_temp:Number(document.getElementById('vrtemp').value),confirmed:true};try{await request('/action/start',p);refresh()}catch(e){alert(e.message)}}
 async function stop(){try{await request('/action/stop',{});refresh()}catch(e){alert(e.message)}}
 async function poolCheck(){try{await request('/action/pool-scan',{});refresh()}catch(e){alert(e.message)}}
+async function minerPoolCheck(){try{let result=await request('/action/miner-pool-check',{});if(!result.started)alert('Miner pool observer busy or no connected miner.');refresh()}catch(e){alert(e.message)}}
 async function savePools(){try{const pools=JSON.parse(document.getElementById('poolList').value);await request('/action/pool-config',{interval_hours:Number(document.getElementById('poolHours').value),pools});document.getElementById('poolList').dataset.edited='';alert('Pool list saved. Settings on miner unchanged.');refresh()}catch(e){alert(e.message)}}
 async function refresh(){try{let x=await request('/state');document.getElementById('status').textContent=x.status; if(document.activeElement.id!=='miner')document.getElementById('miner').value=x.miner;
 if(x.baseline)document.getElementById('baseline').textContent='Original: '+x.baseline.frequency+' MHz / '+x.baseline.coreVoltage+' mV. Selected: '+(x.selected?x.selected.frequency+' MHz / '+x.selected.coreVoltage+' mV':'not locked');
@@ -366,7 +371,12 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const scores=p.reliability||{};
 const leader=(p.recommendation||[]).map(group=>group.coin+'/'+group.algorithm+' '+group.payout+': '+group.observed_leader.name+' — '+group.observed_leader.success_pct+'% successful subscriptions across '+group.observed_leader.samples+' checks (95% lower bound '+group.observed_leader.lower_bound_pct+'%)');
 document.getElementById('poolCompare').textContent=leader.length?'Observed subscription leaders (advisory only): '+leader.join(' | '):'Not enough repeated successful Stratum observations to compare endpoints.';
-document.getElementById('poolRows').innerHTML=p.results.map(y=>{const h=scores[y.id]||{};return '<tr><td>'+esc(y.name)+'</td><td>'+esc(y.host)+':'+esc(y.port)+'</td><td>'+(y.dns_ok?'OK':'FAIL')+'</td><td>'+(y.reachable?'OK':'FAIL')+'</td><td>'+esc(y.latency_ms??'—')+' ms</td><td>'+esc(y.stratum_status||'not checked')+'</td><td>'+esc(y.subscribe_ms??'—')+' ms</td><td>'+esc(h.successes??0)+' / '+esc(h.decisive??0)+'</td><td>'+esc(h.wilson_lower_pct??'—')+'%</td><td>'+esc(h.state||'insufficient')+' ('+esc(h.confidence||'insufficient')+')</td><td>'+esc(y.jobs_seen??'—')+'</td><td>'+esc(y.checked_at)+'</td></tr>'}).join('');}}catch(e){console.error(e)}}
+document.getElementById('poolRows').innerHTML=p.results.map(y=>{const h=scores[y.id]||{};return '<tr><td>'+esc(y.name)+'</td><td>'+esc(y.host)+':'+esc(y.port)+'</td><td>'+(y.dns_ok?'OK':'FAIL')+'</td><td>'+(y.reachable?'OK':'FAIL')+'</td><td>'+esc(y.latency_ms??'—')+' ms</td><td>'+esc(y.stratum_status||'not checked')+'</td><td>'+esc(y.subscribe_ms??'—')+' ms</td><td>'+esc(h.successes??0)+' / '+esc(h.decisive??0)+'</td><td>'+esc(h.wilson_lower_pct??'—')+'%</td><td>'+esc(h.state||'insufficient')+' ('+esc(h.confidence||'insufficient')+')</td><td>'+esc(y.jobs_seen??'—')+'</td><td>'+esc(y.checked_at)+'</td></tr>'}).join('');}
+let obs=x.miner_pool_observer;
+if(obs){const h=obs.latest;document.getElementById('minerPoolState').textContent=obs.last_error?obs.last_error:h?('Miner active pool: '+h.active_pool+':'+(h.active_port??'—')+' · connected: '+h.active_connected+' · 1m: '+h.hashrate_1m_gh.toFixed(1)+' GH/s · share deltas: '+(h.delta_accepted??'unknown')+' accepted / '+(h.delta_rejected??'unknown')+' rejected · Windows Stratum: '+h.pool_probe_status+' · observation: '+h.evidence):'Waiting for first read-only sample';
+document.getElementById('minerPoolIncidents').textContent=(obs.active_incidents||[]).length?'Advisories: '+obs.active_incidents.join(', '):'No active advisories (not proof of problem-free mining)';
+}
+}catch(e){console.error(e)}}
 document.getElementById('poolList').addEventListener('input',()=>{document.getElementById('poolList').dataset.edited='1'});
 refresh();setInterval(refresh,5000);
 </script></body></html>'''
@@ -416,6 +426,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state=STATE.copy()
             state['pool_monitor']=POOL_MONITOR.public() if POOL_MONITOR else None
+            state['miner_pool_observer']=MINER_POOL_OBSERVER.snapshot() if MINER_POOL_OBSERVER else None
             self.send_json(state)
         else:
             self.send_json({'error':'Not found'},404)
@@ -437,6 +448,12 @@ class Handler(BaseHTTPRequestHandler):
                     persist()
                 s=setting_snapshot()
                 x=read_metric()
+                MINER_POOL_OBSERVER.set_target(STATE['miner'])
+                # Correlation uses the same source-verified read-only dashboard.
+                # No miner PATCH/setting change is initiated by this observer.
+                MINER_POOL_OBSERVER.poll(lambda:api('GET','/api/v2/dashboard',timeout=5),
+                                         health=lambda:POOL_MONITOR.public() if POOL_MONITOR else None,
+                                         is_tuning=lambda:THREAD is not None and THREAD.is_alive())
                 event('info',f'Connected to {host}: {s["frequency"]} MHz / {s["coreVoltage"]} mV, {x["asics"]} chips')
                 return self.send_json({'frequency':s['frequency'],'coreVoltage':s['coreVoltage']})
             if self.path == '/action/start':
@@ -457,6 +474,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'saved':True})
             if self.path == '/action/pool-scan':
                 return self.send_json({'launched':POOL_MONITOR.launch()})
+            if self.path == '/action/miner-pool-check':
+                ok=MINER_POOL_OBSERVER.poll(
+                    lambda:api('GET','/api/v2/dashboard',timeout=5),
+                    health=lambda:POOL_MONITOR.public() if POOL_MONITOR else None,
+                    is_tuning=lambda:THREAD is not None and THREAD.is_alive())
+                return self.send_json({'started':ok})
             if self.path == '/action/stop':
                 STOP.set();event('warning','STOP requested; restore will occur when worker reads flag')
                 return self.send_json({'stopping':True})
@@ -466,7 +489,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global POOL_MONITOR
+    global POOL_MONITOR, MINER_POOL_OBSERVER, MINER_POOL_THREAD
     p=argparse.ArgumentParser()
     p.add_argument('--miner',default=DEFAULT_MINER)
     p.add_argument('--port',default=8765,type=int)
@@ -489,6 +512,16 @@ def main():
         STATE['miner']=args.miner
         persist()
     POOL_MONITOR=Monitor(write_event=lambda level,message: event(level,message))
+    MINER_POOL_OBSERVER=Correlator(DATA/'miner_pool_checks.csv',
+                                  event=lambda level,message:event(level,message))
+    MINER_POOL_THREAD=threading.Thread(
+        target=MINER_POOL_OBSERVER.run,
+        kwargs=dict(fetch=lambda:api('GET','/api/v2/dashboard',timeout=5),
+                    health=lambda:POOL_MONITOR.public() if POOL_MONITOR else None,
+                    is_tuning=lambda:THREAD is not None and THREAD.is_alive(),
+                    period=60),
+        daemon=True,name='miner-pool-readonly-observer')
+    MINER_POOL_THREAD.start()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     print('NerdQAxe++ AutoTune:',f'http://127.0.0.1:{args.port}')
     print('Local only. Close browser does not stop tuning; keep this console and PC running.')
@@ -502,6 +535,7 @@ def main():
             print('Restoring original settings; keep this console open until complete...')
             THREAD.join()
         if POOL_MONITOR: POOL_MONITOR.stop.set()
+        if MINER_POOL_OBSERVER: MINER_POOL_OBSERVER.stop.set()
         server.server_close()
 
 if __name__=='__main__':
