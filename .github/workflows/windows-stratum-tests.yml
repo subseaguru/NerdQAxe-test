@@ -22,6 +22,11 @@ jobs:
       - name: Syntax check
         working-directory: windows-autotune
         run: python -m compileall -q .
+      - name: Check embedded dashboard JavaScript syntax
+        working-directory: windows-autotune
+        run: |
+          python -c "import autotune; from pathlib import Path; Path('/tmp/nerdqaxe-dashboard.js').write_text(autotune.PAGE.split('<script>')[1].split('</script>')[0], encoding='utf-8')"
+          node --check /tmp/nerdqaxe-dashboard.js
       - name: Offline controller and Stratum mock pool tests
         working-directory: windows-autotune
         run: python -m unittest -v test_controller.py test_stratum_probe.py test_pool_reliability.py test_miner_pool_observer.py
