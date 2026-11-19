@@ -217,7 +217,7 @@ int main() {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.milliamp = 7900;
             TrialGuard::tickForHostTest();
-            require(POWER_MANAGEMENT_MODULE.shutdown, "ASIC shutdown not requested");
+            require(POWER_MANAGEMENT_MODULE.powered_down, "ASIC shutdown not requested");
             require(TrialGuard::active() && TrialGuard::status().lockout, "lockout missing");
             require(board.freq == 550 && board.voltage == 1140, "unsafe higher-power rollback");
             require(hasPendingMarker(), "durable interlock missing");
@@ -227,7 +227,7 @@ int main() {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.vr_temp = 70;
             TrialGuard::tickForHostTest();
-            require(POWER_MANAGEMENT_MODULE.shutdown, "VR thermal shutdown missing");
+            require(POWER_MANAGEMENT_MODULE.powered_down, "VR thermal shutdown missing");
             require(board.voltage == 1140 && TrialGuard::status().lockout, "thermal fault restored higher voltage");
             require(hasPendingMarker(), "backup lost after thermal fault");
         });
@@ -235,7 +235,7 @@ int main() {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.chip_temp = std::numeric_limits<float>::quiet_NaN();
             TrialGuard::tickForHostTest();
-            require(POWER_MANAGEMENT_MODULE.shutdown && TrialGuard::status().lockout, "NaN allowed mining");
+            require(POWER_MANAGEMENT_MODULE.powered_down && TrialGuard::status().lockout, "NaN allowed mining");
             require(board.freq == 550, "invalid sensor restored higher frequency");
         });
         run("failed rollback flush preserves marker", [] {
@@ -300,7 +300,7 @@ int main() {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.vr_temp = 71;
             TrialGuard::tickForHostTest();
-            require(POWER_MANAGEMENT_MODULE.shutdown, "fault never shut down ASICs");
+            require(POWER_MANAGEMENT_MODULE.powered_down, "fault never shut down ASICs");
             require(!powerCycle(), "reboot unexpectedly restarted mining");
             require(TrialGuard::status().lockout && hasPendingMarker(), "reboot did not retain interlock");
             require(clearLockout(), "explicit operator release failed");
@@ -312,7 +312,7 @@ int main() {
             POWER_MANAGEMENT_MODULE.milliamp = 8100;
             fail_nvs_commit = true;
             TrialGuard::tickForHostTest();
-            require(POWER_MANAGEMENT_MODULE.shutdown, "flash failure prevented shutdown");
+            require(POWER_MANAGEMENT_MODULE.powered_down, "flash failure prevented shutdown");
             require(hasPendingMarker(), "NVS pending marker unexpectedly lost");
             fail_nvs_commit = false;
             require(!powerCycle(), "audit failure permitted unsafe boot");
@@ -321,7 +321,7 @@ int main() {
             require(begin(), "trial start");
             POWER_MANAGEMENT_MODULE.vr_temp = 75;
             require(!abortTrial(), "abort accepted while dangerously hot");
-            require(POWER_MANAGEMENT_MODULE.shutdown && TrialGuard::status().lockout,
+            require(POWER_MANAGEMENT_MODULE.powered_down && TrialGuard::status().lockout,
                     "abort did not initiate safe shutdown");
             require(board.freq == 550 && board.voltage == 1140, "abort restored higher-power profile");
         });
