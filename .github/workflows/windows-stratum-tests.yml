@@ -29,4 +29,4 @@ jobs:
           node --check /tmp/nerdqaxe-dashboard.js
       - name: Offline controller and Stratum mock pool tests
         working-directory: windows-autotune
-        run: python -m unittest -v test_controller.py test_stratum_probe.py test_pool_reliability.py test_miner_pool_observer.py test_fan_health.py test_data_retention.py test_live_monitor_metrics.py
+        run: python -m unittest -v test_controller.py test_stratum_probe.py test_pool_reliability.py test_miner_pool_observer.py test_fan_health.py test_data_retention.py test_live_monitor_metrics.py test_baseline_summary.py
