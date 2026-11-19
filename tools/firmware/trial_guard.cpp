@@ -180,24 +180,28 @@ Reason evaluateFault()
     return NONE;
 }
 
+void watchdogTick()
+{
+    Guard g;
+    if (!g.owned || !s_pending) return;
+    if (esp_timer_get_time() < s_next_recovery_retry_us) return;
+    Reason fault = evaluateFault();
+    if (fault == NONE && esp_timer_get_time() >= s_deadline_us) fault = EXPIRED;
+    if (fault != NONE) {
+        ESP_LOGE(TAG, "Guard fault/timeout=%u; reverting experimental settings",
+                 (unsigned)fault);
+        if (!restoreLocked(fault)) {
+            s_next_recovery_retry_us = esp_timer_get_time() + 30LL * 1000000LL;
+            ESP_LOGE(TAG, "Recovery failed: retrying in 30 s; no further trials allowed");
+        }
+    }
+}
+
 void watchdogTask(void*)
 {
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
-        Guard g;
-        if (!g.owned || !s_pending) continue;
-        if (esp_timer_get_time() < s_next_recovery_retry_us) continue;
-        Reason fault = evaluateFault();
-        if (fault == NONE && esp_timer_get_time() >= s_deadline_us) fault = EXPIRED;
-        if (fault != NONE) {
-            ESP_LOGE(TAG, "Guard fault/timeout=%u; reverting experimental settings",
-                     (unsigned)fault);
-            if (!restoreLocked(fault)) {
-                // Never authorize a further trial while rollback is unconfirmed.
-                s_next_recovery_retry_us = esp_timer_get_time() + 30LL * 1000000LL;
-                ESP_LOGE(TAG, "Recovery failed: retrying in 30 s; no further trials allowed");
-            }
-        }
+        watchdogTick();
     }
 }
 } // namespace
@@ -236,9 +240,11 @@ bool startWatchdog()
 
 bool active()
 {
-    if (!createMutex()) return false;
+    // Fail closed: if the guard cannot be inspected, deny ordinary settings
+    // updates rather than assuming no trial is active.
+    if (!createMutex()) return true;
     Guard g;
-    return g.owned && s_pending;
+    return !g.owned || s_pending;
 }
 
 Status status()
@@ -341,5 +347,18 @@ bool abort(const char** error)
     }
     return true;
 }
+
+#ifdef TRIAL_GUARD_HOST_TEST
+// Host-only fault injection hooks: never compiled into production firmware.
+void tickForHostTest() { watchdogTick(); }
+void resetForHostTest()
+{
+    s_pending = false;
+    s_record = {};
+    s_started_us = s_deadline_us = s_next_recovery_retry_us = 0;
+    s_watchdog_started = false;
+    s_mutex = nullptr;
+}
+#endif
 
 } // namespace TrialGuard
