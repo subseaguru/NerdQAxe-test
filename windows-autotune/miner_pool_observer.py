@@ -22,6 +22,7 @@ import threading
 import time
 from fan_health import FanHealth
 from data_retention import append_csv as save_bounded_sample
+from baseline_summary import BaselineSummaries
 
 COLUMNS = (
     "checked_at", "miner", "uptime_s", "shutdown", "board_error",
@@ -156,6 +157,9 @@ class Correlator:
         self._busy=False
         self.stop=threading.Event()
         self.fans=FanHealth()
+        rollup_path=self.path.with_name('baseline_rollups.json') if self.path else None
+        self.summaries=BaselineSummaries(rollup_path)
+        self.summary_error=None
 
     def set_target(self, target):
         """Changing miners must discard all previous baselines and incidents."""
@@ -171,6 +175,11 @@ class Correlator:
             self.clears={key:0 for key in self.clears}
             self.active.clear()
             self.fans.reset()
+            try:
+                self.summaries.set_target(self.target)
+                self.summary_error=None
+            except (OSError,ValueError,TypeError):
+                self.summary_error='Hourly/daily summary storage unavailable'
 
     def snapshot(self):
         with self.lock:
@@ -180,6 +189,8 @@ class Correlator:
                         history=list(self.samples)[-20:],
                         active_incidents=sorted(self.active),
                         fans=self.fans.public(),
+                        summaries=self.summaries.public(),
+                        summary_error=self.summary_error,
                         mode="read_only",safe_to_switch=False)
 
     def _transitions(self, conditions):
@@ -302,6 +313,12 @@ class Correlator:
                 self.path.parent.mkdir(parents=True,exist_ok=True)
                 save_bounded_sample(self.path,COLUMNS,item,limit=60,
                                     identity=("miner",),max_age_days=2)
+            try:
+                self.summaries.observe(item)
+                self.summary_error=None
+            except (OSError,ValueError,TypeError):
+                # Local rollup I/O trouble does not mean the ASIC/pool is offline.
+                self.summary_error='Hourly/daily summary storage unavailable'
         for level,message in actions:
             self.event(level,message)
         return item
