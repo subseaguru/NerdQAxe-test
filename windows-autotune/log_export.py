@@ -7,7 +7,7 @@ import re
 import zipfile
 from pathlib import Path
 
-FILES = ('results.csv', 'events.jsonl', 'session.json', 'pool_checks.csv', 'stratum_checks.csv', 'miner_pool_checks.csv')
+FILES = ('results.csv', 'events.jsonl', 'session.json', 'baseline_rollups.json', 'pool_checks.csv', 'stratum_checks.csv', 'miner_pool_checks.csv')
 MAX_FILE_SIZE = 20 * 1024 * 1024
 MAX_TOTAL_SIZE = 50 * 1024 * 1024
 PRIVATE_KEYS = {'password', 'passwd', 'secret', 'api_key', 'apikey', 'access_token',
@@ -51,7 +51,7 @@ def build_archive(data_dir: Path):
                 continue
             total += size
             raw = p.read_text(encoding='utf-8')
-            if name == 'session.json':
+            if name in ('session.json', 'baseline_rollups.json'):
                 rendered = json.dumps(sanitize(json.loads(raw)), indent=2)
             elif name == 'events.jsonl':
                 lines = []
