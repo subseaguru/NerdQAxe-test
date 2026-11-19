@@ -20,6 +20,8 @@ import math
 from pathlib import Path
 import threading
 import time
+from fan_health import FanHealth
+from data_retention import append_csv as save_bounded_sample
 
 COLUMNS = (
     "checked_at", "miner", "uptime_s", "shutdown", "board_error",
@@ -139,6 +141,7 @@ class Correlator:
         self.active=set()
         self._busy=False
         self.stop=threading.Event()
+        self.fans=FanHealth()
 
     def set_target(self, target):
         """Changing miners must discard all previous baselines and incidents."""
@@ -153,6 +156,7 @@ class Correlator:
             self.fails={key:0 for key in self.fails}
             self.clears={key:0 for key in self.clears}
             self.active.clear()
+            self.fans.reset()
 
     def snapshot(self):
         with self.lock:
@@ -161,6 +165,7 @@ class Correlator:
                         latest=dict(self.samples[-1]) if self.samples else None,
                         history=list(self.samples)[-20:],
                         active_incidents=sorted(self.active),
+                        fans=self.fans.public(),
                         mode="read_only",safe_to_switch=False)
 
     def _transitions(self, conditions):
@@ -242,6 +247,7 @@ class Correlator:
                 "telemetry_offline":False,
             }
             actions=self._transitions(conditions)
+            actions+=self.fans.observe(dashboard)
             evidence=(
                 "miner_shutdown" if m["shutdown"] else
                 "board_fault" if m["board_error"] else
@@ -269,10 +275,8 @@ class Correlator:
             self.samples.append(item)
             if self.path:
                 self.path.parent.mkdir(parents=True,exist_ok=True)
-                with self.path.open("a",encoding="utf-8",newline="") as out:
-                    w=csv.DictWriter(out,fieldnames=COLUMNS,extrasaction="ignore")
-                    if out.tell()==0:w.writeheader()
-                    w.writerow(item)
+                save_bounded_sample(self.path,COLUMNS,item,limit=60,
+                                    identity=("miner",),max_age_days=2)
         for level,message in actions:
             self.event(level,message)
         return item
