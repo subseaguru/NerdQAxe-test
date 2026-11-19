@@ -1,0 +1,293 @@
+// Execute the actual trial_guard.cpp with a deterministic in-memory ESP-IDF
+// shim. No flash hardware, network, or mining device is accessed.
+#include "host_shim.h"
+#include "trial_guard.h"
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+FakeSystem SYSTEM_MODULE;
+FakePower POWER_MANAGEMENT_MODULE;
+
+namespace {
+using Bytes = std::vector<uint8_t>;
+struct Session {
+    std::string ns;
+    std::map<std::string, std::optional<Bytes>> pending;
+};
+std::map<std::string, Bytes> flash;
+std::map<unsigned, Session> sessions;
+unsigned next_handle = 1;
+bool fail_nvs_commit = false;
+bool fail_config_flush = false;
+bool fail_mutex_take = false;
+int64_t clock_us = 0;
+uint16_t current_freq = 600, current_mv = 1150;
+uint16_t stored_freq = 600, stored_mv = 1150;
+Board board;
+int passed = 0;
+
+std::string keypath(unsigned handle, const char* key) {
+    return sessions.at(handle).ns + "/" + key;
+}
+void require(bool condition, const std::string& reason) {
+    if (!condition) throw std::runtime_error(reason);
+}
+void reset() {
+    flash.clear();
+    sessions.clear();
+    next_handle = 1;
+    fail_nvs_commit = fail_config_flush = fail_mutex_take = false;
+    clock_us = 0;
+    stored_freq = current_freq = 600;
+    stored_mv = current_mv = 1150;
+    board = Board{};
+    SYSTEM_MODULE = FakeSystem{};
+    POWER_MANAGEMENT_MODULE = FakePower{};
+    TrialGuard::resetForHostTest();
+    require(TrialGuard::recoverAtBoot(), "clean boot must succeed");
+    SYSTEM_MODULE.board = &board;
+    board.loadSettings();
+    require(TrialGuard::startWatchdog(), "fake task should start");
+}
+bool begin(uint16_t f = 550, uint16_t mv = 1140, uint32_t seconds = 1800) {
+    const char* why = nullptr;
+    return TrialGuard::begin(&board, f, mv, seconds, &why);
+}
+bool abortTrial() {
+    const char* why = nullptr;
+    return TrialGuard::abort(&why);
+}
+bool commitTrial() {
+    const char* why = nullptr;
+    return TrialGuard::commit(&why);
+}
+bool hasPendingMarker() {
+    return flash.count("sq_trial_v1/pending") != 0;
+}
+void simulateAsyncConfigFlush() {
+    stored_freq = current_freq;
+    stored_mv = current_mv;
+}
+// Reboot: all RAM state is discarded; only committed "flash" remains.
+// Just as in production, the recovery function runs with no board attached.
+bool powerCycle() {
+    SYSTEM_MODULE.board = nullptr;
+    current_freq = stored_freq;
+    current_mv = stored_mv;
+    TrialGuard::resetForHostTest();
+    bool ok = TrialGuard::recoverAtBoot();
+    if (!ok) return false;
+    board = Board{};
+    SYSTEM_MODULE.board = &board;
+    board.loadSettings();
+    return TrialGuard::startWatchdog();
+}
+void run(const char* name, void(*test)()) {
+    reset();
+    test();
+    ++passed;
+    std::cout << "[PASS] " << name << '\n';
+}
+} // namespace
+
+esp_err_t nvs_open(const char* ns, int, nvs_handle_t* h) {
+    *h = next_handle++;
+    sessions[*h] = {ns, {}};
+    return ESP_OK;
+}
+esp_err_t nvs_get_blob(nvs_handle_t h, const char* key, void* out, size_t* len) {
+    auto it = flash.find(keypath(h, key));
+    if (it == flash.end()) return ESP_ERR_NVS_NOT_FOUND;
+    size_t n = it->second.size();
+    if (out && *len < n) return ESP_FAIL;
+    if (out && n) std::memcpy(out, it->second.data(), n);
+    *len = n;
+    return ESP_OK;
+}
+esp_err_t nvs_set_blob(nvs_handle_t h, const char* key, const void* data, size_t len) {
+    Bytes bytes(len);
+    if (len) std::memcpy(bytes.data(), data, len);
+    sessions.at(h).pending[keypath(h, key)] = std::move(bytes);
+    return ESP_OK;
+}
+esp_err_t nvs_get_u32(nvs_handle_t h, const char* key, uint32_t* out) {
+    size_t len = sizeof(*out);
+    return nvs_get_blob(h, key, out, &len);
+}
+esp_err_t nvs_set_u32(nvs_handle_t h, const char* key, uint32_t value) {
+    return nvs_set_blob(h, key, &value, sizeof(value));
+}
+esp_err_t nvs_erase_key(nvs_handle_t h, const char* key) {
+    auto k = keypath(h, key);
+    if (!flash.count(k)) return ESP_ERR_NVS_NOT_FOUND;
+    sessions.at(h).pending[k] = std::nullopt;
+    return ESP_OK;
+}
+esp_err_t nvs_commit(nvs_handle_t h) {
+    if (fail_nvs_commit) return ESP_FAIL;
+    for (auto& [key, value] : sessions.at(h).pending) {
+        if (value) flash[key] = *value;
+        else flash.erase(key);
+    }
+    sessions.at(h).pending.clear();
+    return ESP_OK;
+}
+void nvs_close(nvs_handle_t h) { sessions.erase(h); }
+
+int64_t esp_timer_get_time() { return clock_us; }
+SemaphoreHandle_t xSemaphoreCreateMutex() { return reinterpret_cast<void*>(uintptr_t(1)); }
+int xSemaphoreTake(SemaphoreHandle_t, int) { return fail_mutex_take ? 0 : pdTRUE; }
+int xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
+int xTaskCreate(TaskFunction_t, const char*, uint32_t, void*, unsigned, TaskHandle_t*) { return pdPASS; }
+void vTaskDelay(uint32_t ms) { clock_us += int64_t(ms) * 1000; }
+
+void Board::loadSettings() {
+    freq = current_freq;
+    voltage = current_mv;
+}
+namespace Config {
+    void setAsicFrequency(uint16_t value) { current_freq = value; }
+    void setAsicVoltage(uint16_t value) { current_mv = value; }
+    void flush() {} // simulate uncompleted asynchronous NVS write
+    bool flushForTrialGuardSync() {
+        if (fail_config_flush) return false;
+        simulateAsyncConfigFlush();
+        return true;
+    }
+}
+
+int main() {
+    try {
+        run("clean boot / no pending marker", [] {
+            require(!TrialGuard::active(), "unexpected trial");
+            require(board.freq == 600 && board.voltage == 1150, "baseline changed");
+        });
+        run("marker NVS commit fails; candidate remains unapplied", [] {
+            fail_nvs_commit = true;
+            require(!begin(), "trial accepted with failed NVS commit");
+            require(!hasPendingMarker(), "undurable marker unexpectedly visible");
+            require(board.freq == 600 && board.voltage == 1150, "settings changed on failed backup");
+        });
+        run("power cut before async config flush restores original", [] {
+            require(begin(), "trial start");
+            require(hasPendingMarker(), "backup marker missing");
+            require(board.freq == 550 && board.voltage == 1140, "trial not applied");
+            require(powerCycle(), "recovery failed");
+            require(!hasPendingMarker(), "marker not cleared");
+            require(board.freq == 600 && board.voltage == 1150, "wrong recovered profile");
+        });
+        run("power cut after candidate persisted restores original", [] {
+            require(begin(), "trial start");
+            simulateAsyncConfigFlush();
+            require(stored_freq == 550, "candidate not persisted");
+            require(powerCycle(), "recovery failed");
+            require(board.freq == 600 && board.voltage == 1150, "trial survived reboot");
+            require(stored_freq == 600 && stored_mv == 1150, "rollback not durable");
+        });
+        run("expired trial rolls back without Windows heartbeat", [] {
+            require(begin(), "trial start");
+            clock_us = 1801LL * 1000000;
+            TrialGuard::tickForHostTest();
+            require(!TrialGuard::active(), "deadline ignored");
+            require(board.freq == 600, "frequency not rolled back");
+            require(TrialGuard::status().rollback_count == 1, "missing audit");
+        });
+        run("overcurrent triggers rollback", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.milliamp = 7900;
+            TrialGuard::tickForHostTest();
+            require(!TrialGuard::active() && board.freq == 600, "overcurrent not rolled back");
+        });
+        run("thermal fault triggers rollback", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.vr_temp = 70;
+            TrialGuard::tickForHostTest();
+            require(!TrialGuard::active(), "thermal fault ignored");
+        });
+        run("NaN sensor is treated as missing", [] {
+            require(begin(), "trial start");
+            POWER_MANAGEMENT_MODULE.chip_temp = std::numeric_limits<float>::quiet_NaN();
+            TrialGuard::tickForHostTest();
+            require(!TrialGuard::active(), "NaN accepted");
+        });
+        run("failed rollback flush preserves marker", [] {
+            require(begin(), "trial start");
+            fail_config_flush = true;
+            clock_us = 1801LL * 1000000;
+            TrialGuard::tickForHostTest();
+            require(hasPendingMarker(), "unsafe marker cleared");
+            require(TrialGuard::active(), "trial deemed safe after failed flush");
+            require(!powerCycle(), "boot succeeded with undurable restore");
+            require(hasPendingMarker(), "marker lost on failed boot recovery");
+            fail_config_flush = false;
+            require(powerCycle(), "second boot recovery failed");
+            require(!hasPendingMarker() && board.freq == 600, "eventual recovery incorrect");
+        });
+        run("rollback marker erase fails, next reboot retries", [] {
+            require(begin(), "trial start");
+            fail_nvs_commit = true;
+            clock_us = 1801LL * 1000000;
+            TrialGuard::tickForHostTest();
+            require(hasPendingMarker(), "marker erased despite failed commit");
+            fail_nvs_commit = false;
+            require(powerCycle(), "boot retry failed");
+            require(!hasPendingMarker() && board.voltage == 1150, "reboot restore incorrect");
+        });
+        run("unsupported or upward settings cannot begin a trial", [] {
+            require(!begin(625, 1140), "overclock accepted");
+            require(!begin(550, 1180), "voltage increase accepted");
+            require(!begin(545, 1140), "non-listed PLL accepted");
+            require(!begin(550, 1121), "non-listed voltage accepted");
+            require(!begin(550, 1140, 120), "short deadline accepted");
+            require(!hasPendingMarker(), "failed begin left NVS marker");
+        });
+        run("early commit denied; after 15 minutes explicit commit persists", [] {
+            require(begin(), "trial start");
+            require(!commitTrial(), "early commit accepted");
+            require(hasPendingMarker(), "marker cleared by early commit");
+            clock_us = 16LL * 60LL * 1000000LL;
+            require(commitTrial(), "valid commit rejected");
+            require(!hasPendingMarker(), "marker remained after commit");
+            require(powerCycle(), "reboot failed after commit");
+            require(board.freq == 550 && board.voltage == 1140, "approved setting not durable");
+        });
+        run("operator abort returns to original", [] {
+            require(begin(), "trial start");
+            require(abortTrial(), "abort failed");
+            require(!hasPendingMarker(), "marker not erased on abort");
+            require(powerCycle() && board.freq == 600, "abort recovery failed");
+        });
+        run("corrupt recovery record blocks boot", [] {
+            require(begin(), "trial start");
+            flash.at("sq_trial_v1/pending")[0] ^= 0xff;
+            require(!powerCycle(), "corrupt marker allowed boot");
+            require(hasPendingMarker(), "corrupt record was erased");
+        });
+        run("lock unavailability denies settings mutations", [] {
+            require(begin(), "trial start");
+            fail_mutex_take = true;
+            require(TrialGuard::active(), "lock failure incorrectly returned inactive");
+            require(!abortTrial(), "abort succeeded without lock");
+            fail_mutex_take = false;
+        });
+        run("normal settings can be read while trial is active", [] {
+            require(begin(), "trial start");
+            auto state = TrialGuard::status();
+            require(state.active && state.original_frequency == 600 &&
+                    state.trial_frequency == 550, "status does not reflect live trial");
+        });
+        std::cout << "[OK] " << passed << " deterministic firmware fault tests passed\n";
+        return 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "[FAIL] " << ex.what() << '\n';
+        return 1;
+    }
+}
