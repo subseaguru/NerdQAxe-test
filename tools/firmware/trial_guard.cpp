@@ -1,6 +1,8 @@
 #include "trial_guard.h"
 
 #include <string.h>
+#include <algorithm>
+#include <cmath>
 #include "nvs.h"
 #include "nvs_config.h"
 #include "esp_err.h"
@@ -45,6 +47,7 @@ static Record s_record = {};
 static int64_t s_started_us = 0;
 static int64_t s_deadline_us = 0;
 static bool s_watchdog_started = false;
+static int64_t s_next_recovery_retry_us = 0;
 
 enum Reason : uint32_t {
     NONE = 0, BOOT_RECOVERY = 1, EXPIRED = 2, CURRENT = 3,
@@ -151,6 +154,7 @@ bool restoreLocked(Reason reason)
              (unsigned)reason, (unsigned)s_record.old_freq, (unsigned)s_record.old_mv);
     s_pending = false;
     s_started_us = s_deadline_us = 0;
+    s_next_recovery_retry_us = 0;
     return true;
 }
 
@@ -162,12 +166,14 @@ Reason evaluateFault()
 
     float current = POWER_MANAGEMENT_MODULE.getCurrent() / 1000.0f;
     float max_current = board->getMaxCurrentA();
+    if (!std::isfinite(current) || !std::isfinite(max_current)) return SENSOR_MISSING;
     if (current > INPUT_LIMIT_AMPS || (max_current > 0 && current > max_current)) {
         return CURRENT;
     }
 
     float chip = POWER_MANAGEMENT_MODULE.getChipTempMax();
     float vr = POWER_MANAGEMENT_MODULE.getVRTemp();
+    if (!std::isfinite(chip) || !std::isfinite(vr)) return SENSOR_MISSING;
     if (chip >= MAX_ASIC_TEMP || vr >= MAX_VR_TEMP) return TEMPERATURE;
     if (esp_timer_get_time() - s_started_us > SENSOR_GRACE_US &&
         (current <= 0 || chip <= 0 || vr <= 0)) return SENSOR_MISSING;
@@ -180,6 +186,7 @@ void watchdogTask(void*)
         vTaskDelay(pdMS_TO_TICKS(1000));
         Guard g;
         if (!g.owned || !s_pending) continue;
+        if (esp_timer_get_time() < s_next_recovery_retry_us) continue;
         Reason fault = evaluateFault();
         if (fault == NONE && esp_timer_get_time() >= s_deadline_us) fault = EXPIRED;
         if (fault != NONE) {
@@ -187,7 +194,8 @@ void watchdogTask(void*)
                      (unsigned)fault);
             if (!restoreLocked(fault)) {
                 // Never authorize a further trial while rollback is unconfirmed.
-                ESP_LOGE(TAG, "Recovery failed: do not attempt further tuning");
+                s_next_recovery_retry_us = esp_timer_get_time() + 30LL * 1000000LL;
+                ESP_LOGE(TAG, "Recovery failed: retrying in 30 s; no further trials allowed");
             }
         }
     }
@@ -268,6 +276,15 @@ bool begin(Board* board, uint16_t freq, uint16_t mv, uint32_t seconds, const cha
         (freq == old_freq && mv == old_mv)) {
         *error = "Only downward frequency/voltage trials are permitted"; return false;
     }
+    // No arbitrary PLL frequencies: accept only board-advertised choices,
+    // with the saved current value explicitly permitted as the unchanged axis.
+    const auto& frequencies = board->getFrequencyOptions();
+    const auto& voltages = board->getVoltageOptions();
+    if ((freq != old_freq && std::find(frequencies.begin(), frequencies.end(), freq) == frequencies.end()) ||
+        (mv != old_mv && std::find(voltages.begin(), voltages.end(), mv) == voltages.end()) ||
+        !board->validateFrequency(freq) || !board->validateVoltage(mv / 1000.0f)) {
+        *error = "Unsupported board frequency or voltage"; return false;
+    }
     if (POWER_MANAGEMENT_MODULE.isShutdown() ||
         SYSTEM_MODULE.getBoardError() != Board::Error::NONE ||
         evaluateFault() != NONE) {
@@ -310,6 +327,7 @@ bool commit(const char** error)
              (unsigned)s_record.new_freq, (unsigned)s_record.new_mv);
     s_pending = false;
     s_started_us = s_deadline_us = 0;
+    s_next_recovery_retry_us = 0;
     return true;
 }
 
