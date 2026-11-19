@@ -72,12 +72,12 @@ struct FakeSystem {
     Board::Error getBoardError() { return boardError; }
 };
 struct FakePower {
-    bool shutdown = false;
+    bool powered_down = false;
     float milliamp = 7550;
     float chip_temp = 49;
     float vr_temp = 52;
-    bool isShutdown() { return shutdown; }
-    void shutdown() { shutdown = true; }
+    bool isShutdown() { return powered_down; }
+    void shutdown() { powered_down = true; }
     float getCurrent() { return milliamp; }
     float getChipTempMax() { return chip_temp; }
     float getVRTemp() { return vr_temp; }
