@@ -70,8 +70,22 @@ struct Guard {
 
 uint32_t check(const Record& r)
 {
-    return MAGIC ^ ((uint32_t)r.old_freq << 16 | r.old_mv)
-                 ^ ((uint32_t)r.new_freq << 16 | r.new_mv) ^ 0xA39C72B1u;
+    // CRC32 over canonical fields. An XOR of frequency/voltage fields
+    // could miss compensating two-field corruption in the durable marker.
+    const uint32_t fields[] = {
+        r.magic, (uint32_t)r.old_freq | ((uint32_t)r.old_mv << 16),
+        (uint32_t)r.new_freq | ((uint32_t)r.new_mv << 16)
+    };
+    uint32_t crc = 0xffffffffu;
+    for (uint32_t value : fields) {
+        for (int i = 0; i < 4; ++i) {
+            crc ^= (value >> (i * 8)) & 0xffu;
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u);
+            }
+        }
+    }
+    return ~crc;
 }
 
 bool valid(const Record& r)
