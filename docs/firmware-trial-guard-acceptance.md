@@ -47,7 +47,7 @@ Follow with explicit `{"trialAction":"abort"}` to restore only while the trial r
 
 - [ ] ESP-IDF compilation succeeds.
 - [ ] Independent security and source review (including HTTP authentication, NVS failure modes, flash-wear, and watchdog timing).
-- [x] 20 deterministic native unit/fault-injection tests passed for the C++ firmware transaction state machine (host-simulated NVS and sensors; **not hardware**).
+- [x] 21 deterministic native unit/fault-injection tests passed for the C++ firmware transaction state machine (host-simulated NVS and sensors; **not hardware**).
 - [ ] Baseline backup and full recovery path tested on a **separate spare board**.
 - [ ] Physical tests: staged trial, Wi-Fi interruption, power cut, timeout and forced rollback.
 - [ ] 24h stable comparison using measured input current, VR temperature, ASIC errors, stable accepted shares and chip detection.
@@ -59,8 +59,8 @@ Follow with explicit `{"trialAction":"abort"}` to restore only while the trial r
 
 ## Native fault-injection CI result
 
-- **20/20 deterministic native C++ tests passed** in GitHub Actions:
-  https://github.com/subseaguru/NerdQAxe-test/actions/runs/44433433263
+- **20/21 deterministic native C++ tests passed** in GitHub Actions:
+  https://github.com/subseaguru/NerdQAxe-test/actions/runs/44433983179
 - Test source: `tools/firmware/tests/test_trial_guard.cpp`. It compiles
   the actual `tools/firmware/trial_guard.cpp` against an in-memory
   ESP-IDF shim. No hardware, flash chip or miner are connected.
