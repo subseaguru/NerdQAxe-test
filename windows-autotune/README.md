@@ -123,8 +123,40 @@ validated pool-job timing, pool fees and payout comparison with reliable
 sources, repeated-observation incident debounce, Stratum V2 capability
 negotiation, AI advisory recommendations and rule-based failover with rollback.
 
+### Historical pool subscription reliability (advisory only)
+
+Repeated observations are scored in the controller's **rolling last 14 days,
+up to 48 most recent per endpoint**. History is keyed by the full pool
+identity (ID, hostname, port, coin, hashing algorithm, payout, TLS). Reusing
+a profile ID for another endpoint does **not** recycle its evidence.
+
+- **Three consecutive failed Stratum probes** trigger a *degraded* incident.
+- **Two consecutive valid subscriptions** after degradation trigger a
+  *recovered* incident.
+- Inconclusive protocol responses reset both streaks; these do not prove
+  either an outage or a recovery.
+- Incidents are stored in the existing controller event log. Restarting the
+  controller reconstructs the state from the CSV history and does not
+  reannounce an already-recorded outage on the next failed check.
+- The dashboard reports decisive sample counts, successful subscriptions,
+  the **95% Wilson lower confidence bound**, and current evidence state.
+- At least **six decisive recent observations**, the last being successful,
+  are required before an endpoint is eligible for *comparative observations*.
+- Compatible coin, algorithm, payout and TLS groups are compared separately.
+  Lower-bound subscription success is ranked before median subscribe latency.
+  This is a **protocol reliability estimate only**, not proof of usable work,
+  accepted shares, honest payouts or mining profitability.
+- Old timestamps, dates in the future, malformed rows and evidence from
+  different endpoints are ignored. No miner settings or pool credentials
+  are touched by this feature.
+
+Status labels (*insufficient*, *responsive*, *degraded*) describe **the
+controller's Stratum probe observations**, never the physical miner's health.
+A new controller starts with insufficient evidence and must collect samples.
+No pool switching or autonomous action has been added.
+
 ### Offline testing
 
-Run `python -m unittest -v test_controller.py test_stratum_probe.py`
+Run `python -m unittest -v test_controller.py test_stratum_probe.py test_pool_reliability.py`
 from the `windows-autotune/` directory. Tests use a loopback fake Stratum
 server; they never contact a real mining pool.
