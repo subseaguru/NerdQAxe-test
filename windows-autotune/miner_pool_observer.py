@@ -210,6 +210,7 @@ class Correlator:
             active_key=tuple(sorted((p["host"],p["port"]) for p in active))
             prior_key=tuple(sorted((p["host"],p["port"]) for p in previous["pools"] if p["active"])) if previous else None
             interval_ok=bool(previous and m["uptime_s"] > previous["uptime_s"]
+                             and m["uptime_s"]-previous["uptime_s"]<=300
                              and prior_key==active_key and len(active)==1 and
                              len(connected)==1 and not m["shutdown"]
                              and not previous["shutdown"])
@@ -233,7 +234,7 @@ class Correlator:
             probe=_pool_probe(active[0],pool_health,now) if len(active)==1 else dict(status="not_observed",age_s=None)
             conditions={
                 "disconnected":(len(connected)==0 if m["uptime_s"]>=600 and not m["shutdown"] and not m["board_error"] else None),
-                "hash_stalled":(m["hashrate_1m_gh"] < 100 if m["uptime_s"]>=600 and not m["shutdown"] and not m["board_error"] else None),
+                "hash_stalled":(m["hashrate_1m_gh"] < 100 if m["uptime_s"]>=600 and connected and not m["shutdown"] and not m["board_error"] else None),
                 "reject_spike": ((rejected>=3 and rejected/(accepted+rejected)>=.3)
                                  if accepted is not None and rejected is not None and accepted+rejected>=5 else None),
                 "telemetry_offline":False,
