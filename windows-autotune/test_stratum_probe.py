@@ -141,7 +141,7 @@ class TestStratum(unittest.TestCase):
                   patch.object(pool_monitor, "STRATUM_HISTORY_PATH", root / "stratum_checks.csv"),
                   patch.object(pool_monitor, "probe") as tcp,
                   patch.object(pool_monitor, "observe_stratum") as stratum):
-                tcp.return_value = dict(id="fake", name="Fake", host="127.0.0.1", port=1234,
+                tcp.return_value = dict(id="fake", name="Fake", host="127.0.0.1", port=self.pool["port"],
                                         checked_at="2026-11-18T20:00:00+00:00", dns_ok=True,
                                         reachable=True, successes=3, attempts=3, latency_ms=5,
                                         coin="DGB", algorithm="SHA256d", payout="solo",
@@ -157,10 +157,15 @@ class TestStratum(unittest.TestCase):
                 stratum.return_value.update(subscribe_ok=True, stratum_status="subscribed",
                                             stratum_error="", subscribe_ms=11.3)
                 m._scan()
+                self.assertEqual(m.public()["recommendation"], [],
+                                 "Two observations cannot establish reliability")
+                for _ in range(4):
+                    m._scan()
                 recommendations = m.public()["recommendation"]
                 self.assertEqual(len(recommendations), 1)
+                self.assertEqual(recommendations[0]["observed_leader"]["id"], "fake")
                 self.assertIn("not a profitability", recommendations[0]["caveat"])
-                self.assertEqual(len((root / "stratum_checks.csv").read_text().splitlines()), 3)
+                self.assertEqual(len((root / "stratum_checks.csv").read_text().splitlines()), 7)
                 self.assertNotIn("DO-NOT-SEND", (root / "stratum_checks.csv").read_text())
                 m.stop.set()
 
