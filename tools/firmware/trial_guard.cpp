@@ -47,12 +47,13 @@ static Record s_record = {};
 static int64_t s_started_us = 0;
 static int64_t s_deadline_us = 0;
 static bool s_watchdog_started = false;
+static bool s_lockout = false;
 static int64_t s_next_recovery_retry_us = 0;
 
 enum Reason : uint32_t {
     NONE = 0, BOOT_RECOVERY = 1, EXPIRED = 2, CURRENT = 3,
     TEMPERATURE = 4, BOARD_FAULT = 5, SENSOR_MISSING = 6,
-    OPERATOR_ABORT = 7
+    OPERATOR_ABORT = 7, INTERRUPTED_BOOT = 8
 };
 
 bool createMutex()
@@ -180,16 +181,36 @@ Reason evaluateFault()
     return NONE;
 }
 
+void latchCriticalLocked(Reason fault)
+{
+    // Hard shutdown FIRST. No restoration of a potentially higher-power profile.
+    s_lockout = true;
+    POWER_MANAGEMENT_MODULE.shutdown();
+    ESP_LOGE(TAG, "Trial critical fault=%u; ASICs latched OFF; manual recovery needed",
+             (unsigned)fault);
+    // Diagnostic only. The already-committed pending trial marker is the
+    // durable boot interlock even if this audit write fails.
+    nvs_handle_t h;
+    if (nvs_open(NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_u32(h, "fault", (uint32_t)fault) == ESP_OK)
+            (void)nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 void watchdogTick()
 {
     Guard g;
-    if (!g.owned || !s_pending) return;
+    if (!g.owned || !s_pending || s_lockout) return;
     if (esp_timer_get_time() < s_next_recovery_retry_us) return;
     Reason fault = evaluateFault();
     if (fault == NONE && esp_timer_get_time() >= s_deadline_us) fault = EXPIRED;
     if (fault != NONE) {
-        ESP_LOGE(TAG, "Guard fault/timeout=%u; reverting experimental settings",
-                 (unsigned)fault);
+        if (fault != EXPIRED) {
+            latchCriticalLocked(fault);
+            return;
+        }
+        ESP_LOGE(TAG, "Trial deadline passed; reverting settings");
         if (!restoreLocked(fault)) {
             s_next_recovery_retry_us = esp_timer_get_time() + 30LL * 1000000LL;
             ESP_LOGE(TAG, "Recovery failed: retrying in 30 s; no further trials allowed");
@@ -214,15 +235,19 @@ bool recoverAtBoot()
     Record record = {};
     bool found = false;
     if (!readRecord(&record, &found)) {
-        ESP_LOGE(TAG, "Corrupt or unreadable trial NVS: refusing ASIC startup");
+        s_lockout = true;
+        ESP_LOGE(TAG, "Corrupt/unreadable NVS trial marker; ASIC startup blocked");
         return false;
     }
     if (!found) return true;
     s_record = record;
     s_pending = true;
-    ESP_LOGW(TAG, "Reboot during trial; restoring %uMHz / %umV BEFORE ASIC init",
+    s_lockout = true;
+    // Fail closed on ANY interrupted trial: the cause of a reboot is unknown.
+    // Never enable ASICs with the old, potentially higher-power profile.
+    ESP_LOGE(TAG, "Interrupted trial: ASICs blocked, original profile %uMHz/%umV saved",
              (unsigned)record.old_freq, (unsigned)record.old_mv);
-    return restoreLocked(BOOT_RECOVERY);
+    return false;
 }
 
 bool startWatchdog()
@@ -244,7 +269,7 @@ bool active()
     // updates rather than assuming no trial is active.
     if (!createMutex()) return true;
     Guard g;
-    return !g.owned || s_pending;
+    return !g.owned || s_pending || s_lockout;
 }
 
 Status status()
@@ -254,6 +279,7 @@ Status status()
     Guard g;
     if (!g.owned) return result;
     result.active = s_pending;
+    result.lockout = s_lockout;
     if (s_pending) {
         int64_t remaining = s_deadline_us - esp_timer_get_time();
         result.remaining_seconds = remaining > 0 ? static_cast<uint32_t>((remaining + 999999) / 1000000) : 0;
@@ -271,7 +297,7 @@ bool begin(Board* board, uint16_t freq, uint16_t mv, uint32_t seconds, const cha
     if (!createMutex()) { *error = "Trial lock unavailable"; return false; }
     Guard g;
     if (!g.owned) { *error = "Trial busy"; return false; }
-    if (s_pending || !s_watchdog_started) { *error = "Trial busy or watchdog absent"; return false; }
+    if (s_pending || s_lockout || !s_watchdog_started) { *error = "Trial busy or watchdog absent"; return false; }
     if (!board || seconds < MIN_TRIAL_SECS || seconds > MAX_TRIAL_SECS) {
         *error = "Expected initialized board and 20-60 min deadline"; return false;
     }
@@ -318,7 +344,7 @@ bool commit(const char** error)
 {
     if (!createMutex()) { *error = "Trial lock unavailable"; return false; }
     Guard g;
-    if (!g.owned || !s_pending) { *error = "No active trial"; return false; }
+    if (!g.owned || !s_pending || s_lockout) { *error = "No active unlatched trial"; return false; }
     if (esp_timer_get_time() - s_started_us < MIN_COMMIT_US) {
         *error = "Cannot commit before 15 minutes of supervised stability"; return false;
     }
@@ -341,7 +367,12 @@ bool abort(const char** error)
 {
     if (!createMutex()) { *error = "Trial lock unavailable"; return false; }
     Guard g;
-    if (!g.owned || !s_pending) { *error = "No active trial"; return false; }
+    if (!g.owned || !s_pending || s_lockout) { *error = "No active unlatched trial"; return false; }
+    const Reason fault = evaluateFault();
+    if (fault != NONE) {
+        latchCriticalLocked(fault);
+        *error = "Unsafe trial; ASICs latched off"; return false;
+    }
     if (!restoreLocked(OPERATOR_ABORT)) {
         *error = "Rollback not durably confirmed; retry or reboot to recover"; return false;
     }
@@ -357,8 +388,31 @@ void resetForHostTest()
     s_record = {};
     s_started_us = s_deadline_us = s_next_recovery_retry_us = 0;
     s_watchdog_started = false;
+    s_lockout = false;
     s_mutex = nullptr;
 }
 #endif
+
+// Requires explicit authenticated operator acknowledgement. Does NOT power on
+// ASICs: the operator must separately restart after inspection.
+bool clearLockout(const char** error)
+{
+    if (!createMutex()) { *error = "Guard lock unavailable"; return false; }
+    Guard g;
+    if (!g.owned || !s_lockout || !s_pending) {
+        *error = "No recoverable lockout; invalid NVS requires USB service";
+        return false;
+    }
+    if (!valid(s_record)) { *error = "Backup invalid; USB service required"; return false; }
+    Config::setAsicFrequency(s_record.old_freq);
+    Config::setAsicVoltage(s_record.old_mv);
+    if (!Config::flushForTrialGuardSync() || !clearRecord(INTERRUPTED_BOOT)) {
+        *error = "Could not persist recovery; marker retained"; return false;
+    }
+    s_pending = false;
+    // Keep in-RAM lockout until a completely separate operator reboot.
+    ESP_LOGW(TAG, "Recovery acknowledged; original profile saved; manual REBOOT required");
+    return true;
+}
 
 } // namespace TrialGuard
