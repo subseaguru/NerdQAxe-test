@@ -14,6 +14,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 from stratum_probe import observe as observe_stratum
+from pool_reliability import Ledger, compare
 
 DATA = Path(__file__).resolve().parent / 'data'
 DATA.mkdir(exist_ok=True)
@@ -102,6 +103,7 @@ class Monitor:
         self.lock=threading.RLock()
         self.write_event=write_event
         self.config=self._load()
+        self.ledger=Ledger(STRATUM_HISTORY_PATH, self.config['pools'])
         self.results=[]
         self.last_scan=None
         self.running=False
@@ -129,22 +131,14 @@ class Monitor:
         with self.lock:
             cfg=dict(self.config)
             cfg['pools']=[{k:v for k,v in p.items() if k!='password'}|{'has_password':bool(p['password'])} for p in self.config['pools']]
+            reliability={p['id']:self.ledger.report(p) for p in self.config['pools']}
             return {'config':cfg,'results':list(self.results),'last_scan':self.last_scan,'running':self.running,
-                    'recommendation':self._recommendation()}
+                    'reliability':reliability, 'recommendation':self._recommendation()}
 
     def _recommendation(self):
-        # A TCP-successful endpoint is not necessarily a Stratum pool.
-        # Compare only valid protocol responders; still NOT a profitability ranking.
-        candidates=[r for r in self.results if r.get('subscribe_ok') is True]
-        # ONLY compare equivalent coins, algorithm, payout and transport; not profitability.
-        by_type={}
-        for r in candidates:
-            key=(r['coin'],r['algorithm'],r['payout'],r['tls'])
-            by_type.setdefault(key,[]).append(r)
-        return [dict(coin=k[0],algorithm=k[1],payout=k[2],tls=k[3],
-                     fastest=min(v,key=lambda x:x['subscribe_ms']),
-                     caveat='Fastest successful Stratum V1 subscription from Windows PC. No mining authorization or accepted-share proof; this is not a profitability ranking')
-                for k,v in by_type.items()]
+        # Require repeated eligible observations; never rank a one-off TCP/Stratum
+        # connection as evidence of a good pool. Comparisons are read-only.
+        return compare(self.config['pools'], self.ledger)
 
     def set_config(self, cfg):
         with self.lock:
@@ -163,6 +157,7 @@ class Monitor:
             if len({x['id'] for x in clean})!=len(clean): raise ValueError('Duplicate pool ID')
             self.config={'interval_hours':hours,'pools':clean}
             self._save()
+            self.ledger.reset_profiles(clean)
         self.write_event('info','Pool profiles updated; automatic switching remains disabled')
 
     def get_profile(self, profile_id):
@@ -214,6 +209,17 @@ class Monitor:
                     w=csv.DictWriter(f,fieldnames=cols,extrasaction='ignore')
                     if f.tell()==0:w.writeheader()
                     w.writerow(r)
+                with self.lock:
+                    transition=self.ledger.record(pool,r)
+                if transition:
+                    if transition['kind']=='degraded':
+                        self.write_event('warning',
+                            f"Pool {pool['name']} advisory: 3 consecutive Stratum probe failures; "
+                            "the Windows endpoint may be degraded. No pool switch made.")
+                    else:
+                        self.write_event('info',
+                            f"Pool {pool['name']} advisory: 2 consecutive successful Stratum subscriptions "
+                            "after an earlier degraded state. No pool switch made.")
             with self.lock:
                 self.results=results
                 self.last_scan=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
