@@ -257,9 +257,6 @@ replace_once(MAIN,
         vTaskSuspend(nullptr);
     }''')
 replace_once(MAIN,
-    '''        // Start display-driving tasks BEFORE setup_network()''',
-    '''        // Start display-driving tasks BEFORE setup_network()''')
-replace_once(MAIN,
     '''        xTaskCreatePSRAM(POWER_MANAGEMENT_MODULE.taskWrapper, "power mangement", 8192, (void *) &POWER_MANAGEMENT_MODULE, 10, NULL);
         SYSTEM_MODULE.setStartupDone();
 
