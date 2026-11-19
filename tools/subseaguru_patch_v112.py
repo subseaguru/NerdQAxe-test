@@ -311,7 +311,7 @@ replace_once(SETTINGS,
         return httpd_resp_send_chunk(req, NULL, 0);
     }
     if (TrialGuard::active()) {
-        return httpd_resp_send_err(req, HTTPD_409_CONFLICT,
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
                                    "Normal settings updates blocked during trial");
     }
 
