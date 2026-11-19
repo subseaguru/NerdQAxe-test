@@ -69,3 +69,62 @@ The dashboard includes **Download All AutoTune Logs (.zip)**, which downloads:
 The ZIP does **not** include a private credential vault, pool passwords, raw firmware miner logs, the pool credential/configuration file `pools.json`, or arbitrary files. Common wallet and credential values are redacted as defense in depth. Review before publicly sharing; do not use the ZIP as secure secret storage. The endpoint requires the local dashboard's per-process access token. Logs are generated on the **Windows PC**, so this export cannot recover history that the controller never recorded. Files over 20 MB individually or 50 MB combined are omitted and noted in the manifest.
 
 **Updating the existing installation:** close the Windows controller **only after a tuning sweep has finished**, then replace the `.py` files and README in the existing `nerdqaxe_autotune` directory with this release's files. **Do not delete your existing `data/` directory**—it contains the real sweep results and full activity history. Relaunch `START_WINDOWS.bat`. No need to flash miner firmware.
+
+## Stratum V1 pool observation (experimental, read-only)
+
+The pool monitor now performs a bounded Stratum V1 `mining.subscribe`
+exchange after the existing DNS/TCP/TLS precheck. It does **not** send
+`mining.authorize`, `mining.submit`, pool-switch commands, or a configured
+wallet address. This reduces the chance of interfering with the miner's
+actual worker connection and avoids transmitting stored pool credentials.
+
+For each enabled DGB SHA256d endpoint it logs:
+
+- DNS/TCP/TLS reachability and median TCP connect time;
+- successful Stratum subscription and reply time;
+- the number of unsolicited `mining.notify` messages during a short
+  passive observation window (without worker authorization);
+- errors, a bounded protocol outcome, and timestamps.
+
+The dashboard displays these separately. A Stratum subscription is NOT
+proof the miner is receiving valid work, that shares are accepted, or that
+the pool will pay. Pools may intentionally wait for authorization before
+sending `mining.notify`, so **zero passive notifications are inconclusive**.
+
+The observer only recommends the lowest *subscription latency* among
+equivalent coin/algorithm/payout/TLS groups that actually responded to
+Stratum V1. It is explicitly **not a profitability recommendation**.
+There is no automatic pool switching or reward address modification.
+
+- `data/pool_checks.csv` retains its existing TCP-history schema.
+- `data/stratum_checks.csv` stores protocol outcomes separately.
+- Both histories are included in the privacy-filtered diagnostics ZIP.
+- Existing `data/pools.json` can contain configured pool credentials,
+  stored locally in plaintext by the original prototype. Protect the PC
+  and data directory. The new passive observer **does not transmit** them.
+- The probe runs from the Windows PC, NOT the miner; latency may differ.
+- It supports **Stratum V1 only**. Stratum V2 requires a separate authenticated
+  protocol implementation and cannot be inferred from an open TCP port.
+
+### External repository research used as design reference
+
+The implementation is newly written for this controller and does not copy
+external source code. The following projects were inspected:
+
+| Reference | Relevant design pattern | Adoption |
+|---|---|---|
+| [AxeForge](https://github.com/IsSasoriDev/AxeForge/blob/main/main/stratum/pools.cpp) (GPL-3.0) | Work-idle detection, pool reconnect state, block-tip lag across pools | Future miner-side diagnostics; avoid treating TCP connection as work delivery |
+| [ESP-Miner](https://github.com/bitaxeorg/ESP-Miner/blob/master/main/tasks/stratum_v1_client.c) (GPL-3.0) | Separate subscribe, authorize, notify and submitted-share handling | Protocol stage distinctions; never claim a passive probe authenticated a miner |
+| [Bitaxe Baller](https://github.com/465media/bitaxe-baller) (MIT) | Dashboard trends, device telemetry history and manual tuning context | Separate history CSV and readable per-pool status |
+| [Miner Control](https://github.com/KBTechAndCrypto/miner-control/blob/main/app/pool.js) (GPL-3.0) | Historical status changes, stalled pool/node detection, explicit recovery events | Future incident engine and evidence-based operator alerts |
+
+**Future work, not implemented:** miner-side accepted/stale share deltas,
+validated pool-job timing, pool fees and payout comparison with reliable
+sources, repeated-observation incident debounce, Stratum V2 capability
+negotiation, AI advisory recommendations and rule-based failover with rollback.
+
+### Offline testing
+
+Run `python -m unittest -v test_controller.py test_stratum_probe.py`
+from the `windows-autotune/` directory. Tests use a loopback fake Stratum
+server; they never contact a real mining pool.
