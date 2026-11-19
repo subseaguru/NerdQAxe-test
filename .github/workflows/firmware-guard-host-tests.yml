@@ -1,0 +1,30 @@
+name: Firmware trial guard native fault-injection tests
+
+on:
+  pull_request:
+    paths:
+      - "tools/firmware/**"
+      - ".github/workflows/firmware-guard-host-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-fault-injection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual firmware guard with ESP-IDF host shims
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -pedantic \
+            -DTRIAL_GUARD_HOST_TEST \
+            -Itools/firmware/tests/stubs \
+            -Itools/firmware \
+            tools/firmware/trial_guard.cpp \
+            tools/firmware/tests/test_trial_guard.cpp \
+            -o /tmp/nerdqaxe-trial-guard-tests
+      - name: Execute deterministic NVS, power-cut and watchdog fault tests
+        run: /tmp/nerdqaxe-trial-guard-tests

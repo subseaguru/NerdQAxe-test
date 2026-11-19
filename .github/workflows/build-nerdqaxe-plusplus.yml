@@ -5,8 +5,18 @@ on:
     branches: [main]
     paths:
       - "tools/subseaguru_patch_v112.py"
+      - "tools/firmware/**"
+      - ".github/workflows/build-nerdqaxe-plusplus.yml"
+  pull_request:
+    paths:
+      - "tools/subseaguru_patch_v112.py"
+      - "tools/firmware/**"
       - ".github/workflows/build-nerdqaxe-plusplus.yml"
   workflow_dispatch:
+
+concurrency:
+  group: firmware-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
