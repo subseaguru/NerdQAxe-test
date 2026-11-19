@@ -250,6 +250,9 @@ replace_once(MAIN,
 
 SETTINGS = "main/http_server/v2/handler_v2_settings.cpp"
 replace_once(SETTINGS,
+    '#include <math.h>\n',
+    '#include <math.h>\n#include <string.h>\n')
+replace_once(SETTINGS,
     '#include "nvs_config.h"\n',
     '#include "nvs_config.h"\n#include "trial_guard.h"\n')
 replace_once(SETTINGS,
