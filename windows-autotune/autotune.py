@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from pool_monitor import Monitor
 from miner_pool_observer import Correlator
+from data_retention import append_csv as save_bounded_sample, append_event as save_bounded_event
 from log_export import build_archive
 
 DATA = Path(__file__).resolve().parent / 'data'
@@ -41,15 +42,19 @@ def stamp():
 
 
 def event(level, message, **fields):
-    item = dict(at=stamp(), level=level, message=message, **fields)
+    # Keep structured, bounded event summaries only. Arbitrary upstream
+    # fields and raw payloads never enter persistent diagnostics.
+    item = dict(at=stamp(), level=str(level)[:20], message=str(message)[:400])
     with LOCK:
-        STATE['messages'] = (STATE.get('messages') or [])[-149:] + [item]
-        with EVENT_FILE.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(item, separators=(',', ':')) + '\n')
+        STATE['messages'] = ((STATE.get('messages') or []) + [item])[-100:]
+        save_bounded_event(EVENT_FILE, item, limit=150, max_bytes=65536)
         persist()
 
 
 def persist():
+    # Compact interactive state; do not store unbounded candidate history.
+    STATE['results']=(STATE.get('results') or [])[-96:]
+    STATE['messages']=(STATE.get('messages') or [])[-100:]
     temp = STATE_FILE.with_suffix('.tmp')
     temp.write_text(json.dumps(STATE, indent=2), encoding='utf-8')
     temp.replace(STATE_FILE)
@@ -233,11 +238,8 @@ def score(samples, base, mode, limits):
 
 def append_csv(row):
     fields = ['timestamp', 'frequency', 'coreVoltage', 'ok', 'score', 'gh', 'watts', 'gh_per_w', 'max_asic_temp', 'max_vr_temp', 'error_gh', 'samples', 'reason']
-    with RESULT_FILE.open('a', newline='', encoding='utf-8') as f:
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
-        if f.tell() == 0:
-            w.writeheader()
-        w.writerow(row)
+    save_bounded_sample(RESULT_FILE,fields,row,limit=128,identity=(),
+                        max_age_days=30,max_bytes=65536)
 
 
 def run_tune(params):
@@ -499,7 +501,7 @@ def main():
             try:
                 old=json.loads(STATE_FILE.read_text(encoding='utf-8'))
                 STATE['messages']=old.get('messages',[])[-100:]
-                STATE['results']=old.get('results',[])
+                STATE['results']=old.get('results',[])[-96:]
                 # Deliberately DO NOT restart tuning after a controller crash.
                 if old.get('status','idle') not in ('idle','locked','stopped'):
                     STATE['status']='interrupted'
