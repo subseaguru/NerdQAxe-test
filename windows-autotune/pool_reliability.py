@@ -171,7 +171,9 @@ class Ledger:
     def record(self, profile, row, now=None):
         """Return a status-transition event, if enough evidence now exists."""
         key = endpoint_key(profile)
-        if key not in self.samples:
+        # Never attribute a response for a different host/port/profile to this
+        # endpoint. This also prevents silently recycling a profile ID.
+        if key not in self.samples or endpoint_key(row) != key:
             return None
         now = now or datetime.now(timezone.utc)
         prior = self.report(profile, now)
