@@ -238,3 +238,29 @@ Run:
 test_pool_reliability.py test_miner_pool_observer.py`
 from `windows-autotune/`. These tests use simulated miner dashboards
 and mock Stratum pools; they do not authenticate, mine, or submit shares.
+
+
+### Fan command / tach feedback (read-only)
+
+Pinned NerdOS exposes `thermal.fans[].speed` as the PWM **commanded
+percentage** and `thermal.fans[].rpm` as the measured tachometer speed.
+The board source labels channel 0 **M2 (ASIC fan)** and channel 1
+**M1 (VR fan)**. Neither field proves voltage at the header.
+
+Example from the operator's November 19 log: channel 0 reports approximately
+1,700–1,800 RPM, while channel 1 reports 0 RPM at 84–93% command. This
+**does not by itself prove a failed second fan**; there may be no fan
+connected to that header.
+
+The observer learns fan presence **only after a channel reports valid
+tachometer RPM** (at least 200). A previously observed running fan that
+falls below 200 RPM with at least a 35% command for three successive
+readings produces one no-tach advisory, clearing after two good readings.
+An always-silent channel is shown as *presence unverified*, not *failed*.
+Missing telemetry is not interpreted as recovery. A change of miner resets
+the learned channel assignments.
+
+Limitation: a physically connected fan whose tach signal has **never**
+been reported cannot be distinguished from an empty header automatically.
+Actual header voltage needs physical measurement or dedicated electrical
+sensing; no software-only PWM/RPM observation verifies it.
