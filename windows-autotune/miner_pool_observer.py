@@ -209,11 +209,13 @@ class Correlator:
             connected=[p for p in active if p["connected"]]
             active_key=tuple(sorted((p["host"],p["port"]) for p in active))
             prior_key=tuple(sorted((p["host"],p["port"]) for p in previous["pools"] if p["active"])) if previous else None
+            prior_connected=bool(previous and len([p for p in previous["pools"]
+                              if p["active"] and p["connected"]])==1)
             interval_ok=bool(previous and m["uptime_s"] > previous["uptime_s"]
                              and m["uptime_s"]-previous["uptime_s"]<=300
                              and prior_key==active_key and len(active)==1 and
-                             len(connected)==1 and not m["shutdown"]
-                             and not previous["shutdown"])
+                             len(connected)==1 and prior_connected
+                             and not m["shutdown"] and not previous["shutdown"])
             accepted=rejected=None
             attribution="unavailable"
             if interval_ok:
@@ -299,7 +301,13 @@ class Correlator:
             try:
                 data=fetch()
                 if is_tuning():return False
-                self.observe(data,health() if callable(health) else health,target=target)
+                try:
+                    pc_health=health() if callable(health) else health
+                except Exception:
+                    # Windows-side observer failure is NOT miner telemetry loss.
+                    # Continue using only the authenticated miner dashboard.
+                    pc_health=None
+                self.observe(data,pc_health,target=target)
             except Exception:
                 # Restrict errors to a generic status to avoid untrusted
                 # miner response strings or credentials leaking into events.
