@@ -77,6 +77,7 @@ struct FakePower {
     float chip_temp = 49;
     float vr_temp = 52;
     bool isShutdown() { return shutdown; }
+    void shutdown() { shutdown = true; }
     float getCurrent() { return milliamp; }
     float getChipTempMax() { return chip_temp; }
     float getVRTemp() { return vr_temp; }
