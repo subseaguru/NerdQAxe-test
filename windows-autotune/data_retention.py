@@ -80,9 +80,13 @@ def append_csv(path, fields, row, *, limit=128, max_age_days=14,
                     if size>8*max_bytes:
                         file.readline()  # discard torn first tail line
                     tail=file.read().decode("utf-8",errors="replace")
-                old_reader=csv.DictReader(io.StringIO(tail))
-                if not (size<=8*max_bytes and tuple(old_reader.fieldnames or ())!=fields):
+                if size>8*max_bytes:
+                    old_reader=csv.DictReader(io.StringIO(tail),fieldnames=fields)
                     old=[dict(x) for x in old_reader if x]
+                else:
+                    old_reader=csv.DictReader(io.StringIO(tail))
+                    if tuple(old_reader.fieldnames or ())==fields:
+                        old=[dict(x) for x in old_reader if x]
             except (OSError,csv.Error,UnicodeError):
                 old=[]
         old.append(clean)
