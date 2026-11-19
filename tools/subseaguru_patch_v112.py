@@ -270,8 +270,14 @@ replace_once(MAIN,
 
         setup_network(board->hasEthernet());
         if (trialSafeMode) {
-            ESP_LOGE(TAG, "Trial lockout: REST server available for authenticated clearLockout; no ASIC init");
-            for (;;) vTaskDelay(pdMS_TO_TICKS(10000)); // never start mining in this boot
+            // OTP and SNTP are normally initialized only in the mining branch.
+            // Recovery mode must initialize them before authenticated release.
+            if (!otp.init()) {
+                ESP_LOGE(TAG, "OTP init failed in recovery mode; service via serial/USB");
+            }
+            sntp.start();
+            ESP_LOGE(TAG, "Trial lockout: REST available for authenticated clearLockout; ASICs OFF");
+            for (;;) vTaskDelay(pdMS_TO_TICKS(10000)); // no ASIC init in this boot
         }''')
 
 SETTINGS = "main/http_server/v2/handler_v2_settings.cpp"
