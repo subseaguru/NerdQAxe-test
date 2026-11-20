@@ -59,7 +59,7 @@ function blockCard(b){
  else{status.classList.add('warn');status.textContent='Pool reported · verification pending'}
  top.append(h,status);box.append(top);
  const detail=document.createElement('div');detail.className='blockrow';
- detail.textContent='Pool found: '+date(b.found_at_utc)+' · Miner reward assigned: '+number(b.miner_reward_dgb,8)+' DGB';
+ detail.textContent='Pool found: '+date(b.found_at_utc)+' · Pool-reported miner reward: '+number(b.miner_reward_dgb,8)+' DGB';
  box.append(detail);
  const addition=document.createElement('div');addition.className='blockrow';
  addition.textContent='Chain first verified by monitor: '+date(b.on_chain_seen_utc);
