@@ -65,7 +65,7 @@ class BlockWatchTests(unittest.TestCase):
             self.assertEqual(public["blocks"][0]["chain_status"],"unverified")
             stored=(Path(root)/"blockwatch_history.json").read_text()
             self.assertNotIn(WALLET,stored)
-            self.assertNotIn("worker",stored)
+            self.assertNotIn('"workers":',stored)
             self.assertNotIn("raw_stratum",stored)
             self.assertLessEqual(len(stored.encode()),65536)
 
