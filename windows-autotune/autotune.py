@@ -621,7 +621,7 @@ def main():
         STATE['miner']=args.miner
         persist()
     POOL_MONITOR=Monitor(write_event=lambda level,message: event(level,message))
-    BLOCK_WATCHER=BlockWatch(DATA)
+    BLOCK_WATCHER=BlockWatch(DATA,event=lambda level,message: event(level,message))
     threading.Thread(target=BLOCK_WATCHER.run,daemon=True,
                      name='read-only-pool-blockwatch').start()
     MINER_POOL_OBSERVER=Correlator(DATA/'miner_pool_checks.csv',
