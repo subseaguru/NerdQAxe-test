@@ -9,8 +9,6 @@ height + explicitly true in_best_chain from an independent explorer warrant
 the label 'on_chain'. A block reward is a coinbase assignment, NOT a pool balance.
 """
 import datetime as dt
-import hashlib
-import ipaddress
 import json
 import math
 from pathlib import Path
@@ -76,10 +74,6 @@ def source_url(value):
 def _get_json(url, *, max_bytes=MAX_API_BYTES):
     """HTTPS GET only. No redirect to a different host/private network."""
     expected=urlsplit(url).hostname
-    opener=build_opener(HTTPSHandler(),HTTPHandler())
-    class _NoRedirect:
-        def redirect_request(self,*_):
-            return None
     from urllib.request import HTTPRedirectHandler
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -211,8 +205,16 @@ class BlockWatch:
         url=source_url(url)
         with self.lock:
             self.directory.mkdir(parents=True,exist_ok=True)
+            old_url=self.url
             _atomic(self.config_path,json.dumps({"url":url},separators=(",",":")))
             self.url=url
+            if old_url and old_url!=url:
+                # Never mix blocks belonging to different pool/API accounts.
+                self.history=[]
+                self.initialized=False
+                self.last_stats=None
+                self.last_pool_total=None
+                self._save()
             self.last_error=None
             self.kick.set()
     def clear_config(self):
@@ -226,7 +228,6 @@ class BlockWatch:
         now=_utc()
         with self.lock:
             existing={v["hash"]:v for v in self.history if isinstance(v,dict) and isinstance(v.get("hash"),str)}
-            old_total=self.last_pool_total
             new_total=stats["total_blocks"]
             updated=[]
             for entry in entries:
@@ -255,7 +256,10 @@ class BlockWatch:
         with self.lock:
             candidates=[
                 (b["hash"],b["height"]) for b in self.history
-                if b.get("chain_status") not in ("orphaned","on_chain") and
+                if (b.get("chain_status")!="orphaned" and
+                    (b.get("chain_status")!="on_chain" or
+                     not isinstance(b.get("confirmations"),int) or
+                     b["confirmations"]<100)) and
                    isinstance(b.get("hash"),str) and isinstance(b.get("height"),int)
             ][:max_items]
         for block_hash,height in candidates:
