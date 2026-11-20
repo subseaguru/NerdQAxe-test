@@ -223,7 +223,6 @@ class BlockWatch:
                 self.initialized=False
                 self.last_stats=None
                 self.last_pool_total=None
-                self._save()
             self.source_id=new_id
             self._save()
             self.last_error=None
@@ -241,13 +240,15 @@ class BlockWatch:
             existing={v["hash"]:v for v in self.history if isinstance(v,dict) and isinstance(v.get("hash"),str)}
             new_total=stats["total_blocks"]
             updated=[]
+            discovered=[]
             for entry in entries:
                 old=existing.pop(entry["hash"],None)
                 if old is None:
                     entry.update({"first_seen_utc":now,"last_seen_utc":now,
                                   "chain_status":"unverified","confirmations":None,
-                                  "on_chain_seen_utc":None,
-                                  "newly_detected":self.initialized})
+                                  "on_chain_seen_utc":None})
+                    if self.initialized:
+                        discovered.append(entry["height"])
                 else:
                     old.update({key:value for key,value in entry.items() if value is not None})
                     old["last_seen_utc"]=now
@@ -263,9 +264,8 @@ class BlockWatch:
             self.last_error=None
             self._save()
         # Avoid notifications for historical blocks present in the first scan.
-        for entry in entries:
-            if entry.get("newly_detected"):
-                self.event("info",f"DGB block found by pool: height {entry['height']}; independent chain verification pending")
+        for height in discovered:
+            self.event("info",f"DGB block reported by pool: height {height}; independent chain verification pending")
         return len(entries)
     def check_chain(self, max_items=2):
         with self.lock:
