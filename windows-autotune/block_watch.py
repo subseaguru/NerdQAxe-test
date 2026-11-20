@@ -9,6 +9,7 @@ height + explicitly true in_best_chain from an independent explorer warrant
 the label 'on_chain'. A block reward is a coinbase assignment, NOT a pool balance.
 """
 import datetime as dt
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -159,7 +160,8 @@ def verify_on_chain(hash_value, height, fetch=_get_json):
 
 
 class BlockWatch:
-    def __init__(self, directory, fetch=_get_json, verifier=verify_on_chain):
+    def __init__(self, directory, fetch=_get_json, verifier=verify_on_chain,
+                 event=lambda *_:None):
         self.directory=Path(directory)
         self.config_path=self.directory/"blockwatch_config.json"
         self.data_path=self.directory/"blockwatch_history.json"
@@ -168,6 +170,8 @@ class BlockWatch:
         self.kick=threading.Event()
         self.fetch=fetch
         self.verifier=verifier
+        self.event=event
+        self.source_id=None
         self.url=None
         self.history=[]
         self.last_stats=None
@@ -190,10 +194,15 @@ class BlockWatch:
                     self.history=state["blocks"][:MAX_BLOCKS]
                     self.initialized=bool(state.get("initialized"))
                     self.last_pool_total=_int(state.get("last_pool_total"))
+                    self.source_id=state.get("source_id")
+                    if self.source_id is not None and not (
+                        isinstance(self.source_id,str) and len(self.source_id)==16):
+                        self.source_id=None
         except (OSError,TypeError,ValueError,AttributeError):
             self.history=[]
     def _save(self):
-        state={"version":1,"initialized":self.initialized,
+        state={"version":1,"source_id":self.source_id,
+               "initialized":self.initialized,
                "last_pool_total":self.last_pool_total,
                "blocks":self.history[:MAX_BLOCKS]}
         body=json.dumps(state,separators=(",",":"),allow_nan=False)
@@ -205,16 +214,18 @@ class BlockWatch:
         url=source_url(url)
         with self.lock:
             self.directory.mkdir(parents=True,exist_ok=True)
-            old_url=self.url
+            new_id=hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
             _atomic(self.config_path,json.dumps({"url":url},separators=(",",":")))
             self.url=url
-            if old_url and old_url!=url:
+            if self.history and self.source_id!=new_id:
                 # Never mix blocks belonging to different pool/API accounts.
                 self.history=[]
                 self.initialized=False
                 self.last_stats=None
                 self.last_pool_total=None
                 self._save()
+            self.source_id=new_id
+            self._save()
             self.last_error=None
             self.kick.set()
     def clear_config(self):
@@ -251,6 +262,10 @@ class BlockWatch:
             self.last_polled=now
             self.last_error=None
             self._save()
+        # Avoid notifications for historical blocks present in the first scan.
+        for entry in entries:
+            if entry.get("newly_detected"):
+                self.event("info",f"DGB block found by pool: height {entry['height']}; independent chain verification pending")
         return len(entries)
     def check_chain(self, max_items=2):
         with self.lock:
@@ -272,11 +287,17 @@ class BlockWatch:
             with self.lock:
                 current=next((b for b in self.history if b.get("hash")==block_hash),None)
                 if current:
+                    old_status=current.get("chain_status")
                     current["chain_status"]=result["status"]
                     current["confirmations"]=_int(result.get("confirmations"))
                     if result["status"]=="on_chain" and not current.get("on_chain_seen_utc"):
                         current["on_chain_seen_utc"]=_utc()
                     self._save()
+                else:
+                    old_status=result["status"]
+            if old_status!=result["status"]:
+                self.event("info" if result["status"]=="on_chain" else "warning",
+                           f"DGB block height {height}: independent best-chain status {result['status']}")
     def poll(self):
         with self.lock:
             url=self.url
