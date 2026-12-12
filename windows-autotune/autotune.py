@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from pool_monitor import Monitor
 from miner_pool_observer import Correlator
+from block_watch import BlockWatch
+from mobile_view import MobileHandler
 from data_retention import append_csv as save_bounded_sample, append_event as save_bounded_event
 from log_export import build_archive
 from storage_paths import data_dir
@@ -39,6 +41,8 @@ TOKEN = secrets.token_urlsafe(24)
 POOL_MONITOR = None
 MINER_POOL_OBSERVER = None
 MINER_POOL_THREAD = None
+BLOCK_WATCHER = None
+MOBILE_SERVER = None
 
 
 def stamp():
@@ -369,6 +373,9 @@ button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td,th{paddi
 <div class="panel"><h2>Actual miner-side pool/share evidence (read-only)</h2><p class="muted">NerdOS dashboard data from the miner every 60 seconds after Connect &amp; Inspect. Reports active pool and connection status, 1m hashrate, global share deltas only with unchanged single-pool context, and possible incidents. No wallet usernames retained. Distinguishes miner connection from Windows Stratum probes. No pool switching.</p><button class="secondary" onclick="minerPoolCheck()">Read miner pool state now</button><p id="minerPoolState" class="muted">Not connected</p><pre id="minerPoolIncidents">No observations</pre></div>
 <div class="panel"><h2>Fan feedback verification</h2><p class="muted">Compares fan duty commands with tachometer RPM across repeated samples. Fan-header voltage is not measured; a connector might be unused. No fan settings are changed.</p><pre id="fanHealthState">Awaiting fan telemetry</pre></div>
 <div class="panel"><h2>Hourly &amp; daily baselines (UTC)</h2><p class="muted">Compact aggregates persist across restarts. Counts show actual samples collected, not continuous uptime. A low sample count means partial coverage; no missing readings are inferred.</p><pre id="rollupStatus">Waiting for a connected miner and the first summary sample</pre></div>
+<div class="panel"><h2>Block finder &amp; chain status (DigiByte, read-only)</h2><p class="muted">When configured with SoloPool's public miner JSON API URL, this watcher checks every 3 minutes. Displays blocks reported by the pool, rewards assigned in coinbase, and independent blockchain verification (where the explorer supports it). A pool report is not yet chain verification, and solo rewards are not pool credits. Wallet identifiers and API URL stay on this PC, never in diagnostic exports or the phone view.</p>
+<div class="line"><label>SoloPool JSON API URL <input id="blockUrl" type="url" placeholder="https://dgb-sha.solopool.org/api/…" autocomplete="off"></label><button class="secondary" onclick="saveBlockWatch()">Save feed</button><button class="secondary" onclick="checkBlocks()">Check blocks now</button><button class="secondary" onclick="clearBlockWatch()">Disable feed</button></div><p class="muted" id="blockWatchStatus">Feed not configured. Configure only after verifying the pool's actual public JSON URL.</p>
+<p class="muted">The separate mobile dashboard runs at <code>http://127.0.0.1:8766</code> by default. Access remotely only through private Tailscale Serve (never Funnel or router port forwarding).</p></div>
 <div class="panel"><h2>Download diagnostics</h2><p class="muted">Export compact recent baseline summaries, incidents, TCP/Stratum measurements and miner telemetry. Raw logs are not retained. The export does not include credentials, wallet addresses or raw miner firmware logs.</p><button class="secondary" onclick="downloadLogs()">Download All AutoTune Logs (.zip)</button><span id="downloadStatus" class="muted" style="margin-left:12px"></span></div>
 <div class="panel"><h2>Results</h2><table><thead><tr><th>Frequency</th><th>Voltage</th><th>10m hashrate</th><th>Power</th><th>GH/W</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Activity log</h2><pre id="log"></pre></div>
 <script>
@@ -379,6 +386,9 @@ async function start(){if(!document.getElementById('confirm').checked){alert('Co
 async function stop(){try{await request('/action/stop',{});refresh()}catch(e){alert(e.message)}}
 async function poolCheck(){try{await request('/action/pool-scan',{});refresh()}catch(e){alert(e.message)}}
 async function minerPoolCheck(){try{let result=await request('/action/miner-pool-check',{});if(!result.started)alert('Miner pool observer busy or no connected miner.');refresh()}catch(e){alert(e.message)}}
+async function saveBlockWatch(){try{await request('/action/block-watch-config',{url:document.getElementById('blockUrl').value.trim()});document.getElementById('blockUrl').value='';refresh()}catch(e){alert(e.message)}}
+async function clearBlockWatch(){if(!confirm('Disable automatic pool block feed? Existing block history remains local.'))return;try{await request('/action/block-watch-config',{url:''});refresh()}catch(e){alert(e.message)}}
+async function checkBlocks(){try{await request('/action/block-watch-check',{});setTimeout(refresh,1000)}catch(e){alert(e.message)}}
 async function savePools(){try{const pools=JSON.parse(document.getElementById('poolList').value);await request('/action/pool-config',{interval_hours:Number(document.getElementById('poolHours').value),pools});document.getElementById('poolList').dataset.edited='';alert('Pool list saved. Settings on miner unchanged.');refresh()}catch(e){alert(e.message)}}
 async function refresh(){try{let x=await request('/state');document.getElementById('status').textContent=x.status; if(document.activeElement.id!=='miner')document.getElementById('miner').value=x.miner;
 if(x.baseline)document.getElementById('baseline').textContent='Original: '+x.baseline.frequency+' MHz / '+x.baseline.coreVoltage+' mV. Selected: '+(x.selected?x.selected.frequency+' MHz / '+x.selected.coreVoltage+' mV':'not locked');
@@ -392,6 +402,8 @@ const scores=p.reliability||{};
 const leader=(p.recommendation||[]).map(group=>group.coin+'/'+group.algorithm+' '+group.payout+': '+group.observed_leader.name+' — '+group.observed_leader.success_pct+'% successful subscriptions across '+group.observed_leader.samples+' checks (95% lower bound '+group.observed_leader.lower_bound_pct+'%)');
 document.getElementById('poolCompare').textContent=leader.length?'Observed subscription leaders (advisory only): '+leader.join(' | '):'Not enough repeated successful Stratum observations to compare endpoints.';
 document.getElementById('poolRows').innerHTML=p.results.map(y=>{const h=scores[y.id]||{};return '<tr><td>'+esc(y.name)+'</td><td>'+esc(y.host)+':'+esc(y.port)+'</td><td>'+(y.dns_ok?'OK':'FAIL')+'</td><td>'+(y.reachable?'OK':'FAIL')+'</td><td>'+esc(y.latency_ms??'—')+' ms</td><td>'+esc(y.stratum_status||'not checked')+'</td><td>'+esc(y.subscribe_ms??'—')+' ms</td><td>'+esc(h.successes??0)+' / '+esc(h.decisive??0)+'</td><td>'+esc(h.wilson_lower_pct??'—')+'%</td><td>'+esc(h.state||'insufficient')+' ('+esc(h.confidence||'insufficient')+')</td><td>'+esc(y.jobs_seen??'—')+'</td><td>'+esc(y.checked_at)+'</td></tr>'}).join('');}
+let watch=x.block_watch||{};
+document.getElementById('blockWatchStatus').textContent=watch.configured?'Block feed configured · last checked '+(watch.last_polled_utc||'not yet')+' · miner blocks '+(watch.stats?.total_blocks??'unknown')+' · '+(watch.blocks||[]).length+' retained · '+(watch.last_error||'no reported API error'):'Block feed not configured. Your miner and mobile dashboard continue functioning without it.';
 let obs=x.miner_pool_observer;
 if(obs){const h=obs.latest;document.getElementById('minerPoolState').textContent=obs.last_error?obs.last_error:h?('Miner active pool: '+h.active_pool+':'+(h.active_port??'—')+' · connected: '+h.active_connected+' · 1m: '+h.hashrate_1m_gh.toFixed(1)+' GH/s · share deltas: '+(h.delta_accepted??'unknown')+' accepted / '+(h.delta_rejected??'unknown')+' rejected · Windows Stratum: '+h.pool_probe_status+' · observation: '+h.evidence):'Waiting for first read-only sample';
 document.getElementById('minerPoolIncidents').textContent=(obs.active_incidents||[]).length?'Advisories: '+obs.active_incidents.join(', '):'No active advisories (not proof of problem-free mining)';
@@ -462,6 +474,8 @@ class Handler(BaseHTTPRequestHandler):
             state['pool_monitor']=POOL_MONITOR.public() if POOL_MONITOR else None
             state['miner_pool_observer']=MINER_POOL_OBSERVER.snapshot() if MINER_POOL_OBSERVER else None
             state['monitor_only']=MONITOR_ONLY
+            state['block_watch']=BLOCK_WATCHER.public() if BLOCK_WATCHER else None
+            state['mobile_port']=MOBILE_SERVER.server_address[1] if MOBILE_SERVER else None
             self.send_json(state)
         else:
             self.send_json({'error':'Not found'},404)
@@ -512,6 +526,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'saved':True})
             if self.path == '/action/pool-scan':
                 return self.send_json({'launched':POOL_MONITOR.launch()})
+            if self.path == '/action/block-watch-config':
+                url=data.get('url')
+                if url is None:
+                    raise ValueError('Enter a verified SoloPool DGB API JSON URL')
+                if not isinstance(url,str):
+                    raise ValueError('Invalid block watch URL')
+                if not url.strip():
+                    BLOCK_WATCHER.clear_config()
+                    return self.send_json({'saved':True,'configured':False})
+                BLOCK_WATCHER.configure(url)
+                return self.send_json({'saved':True,'configured':True})
+            if self.path == '/action/block-watch-check':
+                BLOCK_WATCHER.kick.set()
+                return self.send_json({'started':True})
             if self.path == '/action/miner-pool-check':
                 ok=MINER_POOL_OBSERVER.poll(
                     lambda:api('GET','/api/v2/dashboard',timeout=5),
@@ -529,11 +557,47 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'error':str(exc)},400)
 
 
+def mobile_snapshot():
+    """All fields deliberately selected; no control token or LAN IP disclosed."""
+    with LOCK:
+        latest=STATE.get('latest') or {}
+        metrics={k:latest.get(k) for k in (
+            'at','gh','gh1m','watts','asic_temp','vr_temp',
+            'accepted','rejected','uptime','shutdown','boardError')}
+    observer=MINER_POOL_OBSERVER.snapshot() if MINER_POOL_OBSERVER else {}
+    recent=observer.get('latest') or {}
+    public_recent={k:recent.get(k) for k in (
+        'checked_at','hashrate_1m_gh','hashrate_10m_gh',
+        'shares_accepted','shares_rejected','active_connected',
+        'incident_count')}
+    fans=observer.get('fans') or {}
+    sanitized_fans=[{k:x.get(k) for k in ('channel','measured_rpm',
+                      'commanded_duty_pct','observation')} for x in
+                      fans.get('fan_channels',[]) if isinstance(x,dict)]
+    return {
+        'read_only':True,
+        'metrics':metrics,
+        'miner':{
+            'latest':public_recent,
+            'last_error':observer.get('last_error'),
+            'active_incidents':observer.get('active_incidents') or [],
+            'fans':{'fan_channels':sanitized_fans},
+            'summaries':observer.get('summaries') or {}
+        },
+        'block_watch':BLOCK_WATCHER.public() if BLOCK_WATCHER else
+                      {'configured':False,'stats':None,'blocks':[]}
+    }
+
+
 def main():
-    global POOL_MONITOR, MINER_POOL_OBSERVER, MINER_POOL_THREAD
+    global POOL_MONITOR, MINER_POOL_OBSERVER, MINER_POOL_THREAD, BLOCK_WATCHER, MOBILE_SERVER
     p=argparse.ArgumentParser()
     p.add_argument('--miner',default=DEFAULT_MINER)
     p.add_argument('--port',default=8765,type=int)
+    p.add_argument('--mobile-port',default=8766,type=int,
+                   help='Separate local-only, GET-only phone dashboard port')
+    p.add_argument('--no-mobile',action='store_true',
+                   help='Disable the local-only mobile dashboard')
     p.add_argument('--monitor-only',action='store_true',help='Disable miner writes in source mode')
     p.add_argument('--no-browser',action='store_true',help='Do not launch default browser')
     args=p.parse_args()
@@ -557,6 +621,9 @@ def main():
         STATE['miner']=args.miner
         persist()
     POOL_MONITOR=Monitor(write_event=lambda level,message: event(level,message))
+    BLOCK_WATCHER=BlockWatch(DATA,event=lambda level,message: event(level,message))
+    threading.Thread(target=BLOCK_WATCHER.run,daemon=True,
+                     name='read-only-pool-blockwatch').start()
     MINER_POOL_OBSERVER=Correlator(DATA/'miner_pool_checks.csv',
                                   event=lambda level,message:event(level,message))
     MINER_POOL_THREAD=threading.Thread(
@@ -568,6 +635,18 @@ def main():
         daemon=True,name='miner-pool-readonly-observer')
     MINER_POOL_THREAD.start()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
+    if not args.no_mobile:
+        try:
+            MobileHandler.status_supplier=staticmethod(mobile_snapshot)
+            MOBILE_SERVER=ThreadingHTTPServer(('127.0.0.1',args.mobile_port),MobileHandler)
+            MOBILE_SERVER.daemon_threads=True
+            threading.Thread(target=MOBILE_SERVER.serve_forever,
+                             name='private-mobile-view',daemon=True).start()
+            print(f'Private mobile view (localhost only): http://127.0.0.1:{args.mobile_port}',flush=True)
+            print('To access while traveling, use a private Tailscale Serve tunnel to this port; never open a router port.',flush=True)
+        except OSError:
+            MOBILE_SERVER=None
+            print('Private mobile viewer unavailable: local port in use; desktop monitor still running.',flush=True)
     address=f'http://127.0.0.1:{server.server_address[1]}'
     print('NerdQAxe++ Monitor:' if MONITOR_ONLY else 'NerdQAxe++ AutoTune:', address, flush=True)
     if MONITOR_ONLY:
@@ -587,6 +666,8 @@ def main():
             THREAD.join()
         if POOL_MONITOR: POOL_MONITOR.stop.set()
         if MINER_POOL_OBSERVER: MINER_POOL_OBSERVER.stop.set()
+        if BLOCK_WATCHER: BLOCK_WATCHER.stop.set(); BLOCK_WATCHER.kick.set()
+        if MOBILE_SERVER: MOBILE_SERVER.shutdown(); MOBILE_SERVER.server_close()
         server.server_close()
 
 if __name__=='__main__':

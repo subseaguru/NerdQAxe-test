@@ -10,7 +10,7 @@ import autotune
 from data_retention import append_csv
 from miner_pool_observer import Correlator, COLUMNS
 
-NOW=datetime(2026,11,19,18,0,0,tzinfo=timezone.utc)
+NOW=datetime.now(timezone.utc).replace(second=0,microsecond=0)  # Keep retention tests valid beyond their creation day.
 
 
 def dashboard(*, watts=88.5, gh10=4846, asic=46.9, vr=49.2, rpm0=1845):
